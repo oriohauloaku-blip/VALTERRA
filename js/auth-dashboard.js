@@ -1,0 +1,2996 @@
+/**
+ * Valterra Capital - Institutional Authentication & Investor Dashboard Engine
+ * Binance / BlackRock / Coinbase / Morgan Stanley Standard
+ */
+
+(function() {
+  'use strict';
+
+  // 1. Initial State synchronized with Admin DB
+  const investorState = {
+    user: {
+      name: 'Investor',
+      email: '',
+      id: '',
+      tier: 'Standard Investor',
+      isLoggedIn: false,
+      portfolioVal: 0.00,
+      profitVal: 0.00,
+      goldOz: 0.00,
+      cryptoCoins: 0,
+      liquidUSD: 0.00,
+      referralPartners: 0,
+      referralCommission: 0.00,
+      referralCode: '',
+      referralLink: '',
+      activeInvestments: []
+    },
+    transactions: []
+  };
+
+  // Expose globally
+  window.investorState = investorState;
+
+  // Resolve live verification status across Supabase Auth provider confirmation, profile record, and PLATFORM_STATE
+  function resolveLiveVerificationState(authUser, profile, platformView) {
+    const meta = (authUser && authUser.user_metadata) || {};
+    const manualPending = meta.manual_verification_override === 'pending';
+    const platformVerified = (platformView && platformView.verified !== null && platformView.verified !== undefined)
+      ? Boolean(platformView.verified)
+      : null;
+    const metaLinkVerified = meta.email_link_verified !== undefined
+      ? Boolean(meta.email_link_verified)
+      : null;
+    const providerVerified = Boolean(
+      authUser &&
+      (authUser.email_confirmed_at || authUser.confirmed_at) &&
+      meta.email_confirm_bypassed !== true &&
+      !manualPending
+    );
+    const profilePending = Boolean(
+      (profile && (profile.verification_status === 'pending' || profile.is_verified === false)) ||
+      meta.verification_status === 'pending'
+    );
+    const profileVerified = Boolean(
+      profile && (
+        (profile.is_verified === true && profile.verification_status !== 'pending') ||
+        profile.verification_status === 'verified'
+      )
+    );
+    const isVerified = Boolean(
+      (platformVerified === true) ||
+      (metaLinkVerified === true) ||
+      (providerVerified && !manualPending) ||
+      (profileVerified && !profilePending && platformVerified !== false && !manualPending)
+    );
+    const needsServerSync = Boolean(
+      isVerified &&
+      providerVerified &&
+      (profilePending || !profileVerified || platformVerified !== true || metaLinkVerified !== true)
+    );
+    return {
+      isVerified,
+      verificationStatus: isVerified ? 'verified' : 'pending',
+      providerVerified,
+      needsServerSync
+    };
+  }
+
+  const syncedVerificationIds = new Set();
+  async function syncEmailConfirmationToServer(authUser, accessToken) {
+    if (!authUser) return;
+    const userId = authUser.id || '';
+    const cleanEmail = String(authUser.email || '').trim().toLowerCase();
+    const key = userId || cleanEmail;
+    if (!key || syncedVerificationIds.has(key)) return;
+    syncedVerificationIds.add(key);
+    try {
+      const headers = { 'Content-Type': 'application/json' };
+      if (accessToken) headers.Authorization = `Bearer ${accessToken}`;
+      const res = await fetch('/api/verify-email', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          action: 'confirm',
+          id: userId,
+          email: cleanEmail
+        })
+      });
+      if (!res || !res.ok) syncedVerificationIds.delete(key);
+    } catch (e) {
+      syncedVerificationIds.delete(key);
+    }
+  }
+
+  // Retrieve stored active investments safely from Supabase-synced memory store
+  const getUserActiveInvestments = function(idOrEmail) {
+    if (!idOrEmail) return [];
+    try {
+      if (window.valterraAdmin && window.valterraAdmin.getStoredUserInvestments) {
+        const fromAdmin = window.valterraAdmin.getStoredUserInvestments(idOrEmail);
+        if (Array.isArray(fromAdmin) && fromAdmin.length > 0) return fromAdmin;
+      }
+    } catch (e) {}
+    return [];
+  };
+
+  // Helper to reliably check if an investor is authenticated
+  window.isInvestorLoggedIn = function() {
+    if (sessionStorage.getItem('valterra_logged_out') === 'true') return false;
+    if (sessionStorage.getItem('valterra_session_active') !== 'true') return false;
+    const u = investorState.user;
+    if (u && (u.id || u.email)) {
+      if (window.valterraAdmin && window.valterraAdmin.isUserDeleted) {
+        if (window.valterraAdmin.isUserDeleted(u.id) || window.valterraAdmin.isUserDeleted(u.email)) {
+          return false;
+        }
+      }
+      if (u.isLoggedIn) return true;
+    }
+    if (window.valterraAdmin && window.valterraAdmin.getActiveUser) {
+      const activeU = window.valterraAdmin.getActiveUser();
+      if (activeU && (activeU.id || activeU.email) && u && u.isLoggedIn) return true;
+    }
+    return false;
+  };
+
+  // Immediate termination handler for deleted accounts
+  window.terminateDeletedSession = function(reason) {
+    investorState.user.id = '';
+    investorState.user.name = 'Investor';
+    investorState.user.email = '';
+    investorState.user.phone = '';
+    investorState.user.isLoggedIn = false;
+    investorState.user.is_verified = false;
+    investorState.user.verification_status = 'pending';
+    investorState.user.portfolioVal = 0.00;
+    investorState.user.profitVal = 0.00;
+    investorState.user.liquidUSD = 0.00;
+    investorState.user.goldOz = 0.00;
+    investorState.user.cryptoCoins = 0;
+    investorState.user.activeInvestments = [];
+    investorState.transactions = [];
+    try {
+      sessionStorage.removeItem('valterra_active_user_id');
+      sessionStorage.removeItem('valterra_session_active');
+      sessionStorage.removeItem('valterra_pending_email');
+      sessionStorage.removeItem('valterra_pending_verification');
+      sessionStorage.removeItem('valterra_last_activity');
+      sessionStorage.removeItem('valterra_prev_view');
+      sessionStorage.setItem('valterra_logged_out', 'true');
+    } catch (e) {}
+    if (window.sbSignOut) {
+      try { window.sbSignOut(); } catch (e) {}
+    }
+    if (window.valterraAdmin) {
+      window.valterraAdmin.setActiveUserId(null);
+    }
+    window.syncActiveInvestorState();
+    if (window.updateHeaderAuthUI) window.updateHeaderAuthUI();
+    window.showToast(reason || 'Account closed by Administration. Session ended.', 'error');
+    window.appNavHistory = ['home', 'signin'];
+    try {
+      history.replaceState({ page: 'signin' }, '', '#signin');
+    } catch (e) {}
+    window.navigateTo('signin', false);
+  };
+
+  // Sync state with Admin active user
+  window.syncActiveInvestorState = function() {
+    let adminUser = null;
+    if (window.valterraAdmin && window.valterraAdmin.getActiveUser) {
+      adminUser = window.valterraAdmin.getActiveUser();
+    }
+
+    // Check if the current user has been deleted by an administrator
+    if (adminUser && (adminUser.id || adminUser.email)) {
+      if (window.valterraAdmin && window.valterraAdmin.isUserDeleted) {
+        if (window.valterraAdmin.isUserDeleted(adminUser.id) || window.valterraAdmin.isUserDeleted(adminUser.email)) {
+          window.terminateDeletedSession('This account has been closed by administration. Session terminated.');
+          return;
+        }
+      }
+    }
+    
+    if (adminUser && (adminUser.id || adminUser.email)) {
+      const hasActiveSession = (sessionStorage.getItem('valterra_session_active') === 'true') && 
+                               (sessionStorage.getItem('valterra_logged_out') !== 'true');
+      investorState.user.isLoggedIn = hasActiveSession;
+      const activeInvs = (Array.isArray(adminUser.activeInvestments) && adminUser.activeInvestments.length > 0)
+        ? adminUser.activeInvestments
+        : getUserActiveInvestments(adminUser.id || adminUser.email);
+
+      const isVer = (adminUser.is_verified === true || adminUser.verification_status === 'verified');
+      const verStat = (isVer ? 'verified' : (adminUser.verification_status || 'pending'));
+
+      if (isVer && adminUser.is_verified !== true) {
+        adminUser.is_verified = true;
+        adminUser.verification_status = 'verified';
+        if (window.valterraAdmin && window.valterraAdmin.saveUsers) {
+          window.valterraAdmin.saveUsers();
+        }
+      }
+
+      Object.assign(investorState.user, {
+        name: adminUser.name || 'Investor',
+        email: adminUser.email || '',
+        phone: adminUser.phone || '',
+        country: adminUser.country || 'United States',
+        id: adminUser.id,
+        tier: adminUser.tier || 'Standard Investor',
+        status: adminUser.status || 'Active',
+        is_verified: isVer,
+        verification_status: verStat,
+        portfolioVal: Number(adminUser.portfolioVal) || 0,
+        profitVal: Number(adminUser.profitVal) || 0,
+        goldOz: Number(adminUser.goldOz) || 0,
+        liquidUSD: Number(adminUser.liquidUSD) || 0,
+        referralPartners: Number(adminUser.referralPartners) || 0,
+        referralCommission: Number(adminUser.referralCommission) || 0.00,
+        referralCode: adminUser.referralCode || '',
+        referralLink: adminUser.referralLink || '',
+        activeInvestments: activeInvs
+      });
+      investorState.transactions = Array.isArray(adminUser.transactions) ? adminUser.transactions : [];
+    } else {
+      // Clean guest state when no user is active
+      investorState.user.isLoggedIn = false;
+      investorState.user.portfolioVal = 0.00;
+      investorState.user.profitVal = 0.00;
+      investorState.user.goldOz = 0.00;
+      investorState.user.liquidUSD = 0.00;
+      investorState.user.referralPartners = 0;
+      investorState.user.referralCommission = 0.00;
+      investorState.user.activeInvestments = [];
+      investorState.transactions = [];
+    }
+
+    // Render Dashboard UI with dynamic values
+    const u = investorState.user;
+    
+    // Topbar and Banner user meta
+    if (window.Tawk_API && typeof window.Tawk_API.setAttributes === 'function' && u.email) {
+      window.Tawk_API.setAttributes({
+        name: u.name || 'Investor',
+        email: u.email
+      }, function() {});
+    }
+
+    document.querySelectorAll('.inst-user-name').forEach(el => el.innerText = u.name);
+    document.querySelectorAll('.inst-user-tier').forEach(el => el.innerText = u.tier);
+    
+    const welcomeNameEl = document.getElementById('dashWelcomeName');
+    if (welcomeNameEl) welcomeNameEl.innerText = (u.name || 'Investor').split(' ')[0] || u.name;
+
+    const topUserNameEl = document.getElementById('topUserName');
+    if (topUserNameEl) topUserNameEl.innerText = u.name;
+
+    const initials = (u.name || 'IN').split(' ').filter(Boolean).map(n => n[0]).join('').substring(0, 2).toUpperCase() || 'IN';
+    document.querySelectorAll('.inst-avatar-chip').forEach(el => el.innerText = initials);
+    
+    const topUserAvatar = document.getElementById('topUserAvatar');
+    if (topUserAvatar) topUserAvatar.innerText = initials;
+
+    const invIdEl = document.getElementById('dashInvestorId');
+    if (invIdEl) {
+      const rawId = (u.id || '').replace(/^USR-/, '');
+      invIdEl.innerText = rawId ? `#ARV-${rawId.slice(0, 8).toUpperCase()}` : '#ARV-CLIENT';
+    }
+
+    // Suspended Account Banner Display & Verification Badge Sync
+    const isSuspended = (u.status === 'Suspended' || u.status === 'suspended');
+    const isVerified = (u.is_verified === true || u.verification_status === 'verified');
+
+    const suspendedBanner = document.getElementById('dashSuspendedBanner');
+    if (suspendedBanner) {
+      suspendedBanner.style.display = isSuspended ? 'block' : 'none';
+    }
+
+    const topVerEl = document.getElementById('topUserVerificationStatus');
+    if (topVerEl) {
+      if (isSuspended) {
+        topVerEl.style.color = '#DC2626';
+        topVerEl.innerHTML = '<i class="fas fa-ban"></i> Account Suspended';
+      } else if (!isVerified) {
+        topVerEl.style.color = '#D97706';
+        topVerEl.innerHTML = '<i class="fas fa-clock"></i> Verification Pending';
+      } else {
+        topVerEl.style.color = '#0C855B';
+        topVerEl.innerHTML = '<i class="fas fa-check-circle"></i> Verified Member';
+      }
+    }
+
+    const membershipBadge = document.getElementById('dashMembershipBadge');
+    if (membershipBadge) {
+      if (isSuspended) {
+        membershipBadge.style.color = '#DC2626';
+        membershipBadge.innerHTML = '<i class="fas fa-ban"></i> Suspended';
+      } else {
+        membershipBadge.style.color = '#C5ED45';
+        membershipBadge.innerHTML = '<i class="fas fa-shield-check"></i> ' + (u.tier || 'Verified Member');
+      }
+    }
+
+    const settingVerBadge = document.getElementById('settingVerificationBadge');
+    if (settingVerBadge) {
+      settingVerBadge.style.background = 'rgba(16,185,129,0.2)';
+      settingVerBadge.style.borderColor = 'rgba(16,185,129,0.4)';
+      settingVerBadge.style.color = '#A7F3D0';
+      settingVerBadge.innerHTML = '<i class="fas fa-check-circle" style="font-size:0.7rem;"></i> Verified &amp; Active';
+    }
+
+    const verBanner = document.getElementById('userVerificationNoticeBanner');
+    if (verBanner) {
+      verBanner.remove();
+    }
+
+    // Balances
+    const portEl = document.getElementById('dashPortfolioVal');
+    if (portEl) portEl.innerText = '$' + (Number(u.portfolioVal) || 0).toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2});
+
+    const metricTotalEl = document.getElementById('metricTotalVal');
+    if (metricTotalEl) metricTotalEl.innerText = '$' + (Number(u.portfolioVal) || 0).toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2});
+
+    const profitEl = document.getElementById('dashProfitVal');
+    if (profitEl) profitEl.innerText = '+$' + (Number(u.profitVal) || 0).toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2});
+
+    const liquidEl = document.getElementById('dashLiquidVal');
+    const liquidSub = document.getElementById('dashLiquidSub') || (liquidEl ? liquidEl.nextElementSibling : null);
+
+    const goldEl = document.getElementById('dashGoldOzVal');
+    if (goldEl) goldEl.innerText = (Number(u.goldOz) || 0).toFixed(2) + ' oz';
+
+    // Active Investment Overview Bar Elements
+    const activeInv = (u.activeInvestments && u.activeInvestments.length > 0) ? u.activeInvestments[0] : null;
+    const invNameEl = document.getElementById('dashActiveInvestmentName');
+    const invAmtEl = document.getElementById('dashActiveInvestmentAmount');
+    const invProfitEl = document.getElementById('dashActiveInvestmentDailyProfit');
+    const invStatusEl = document.getElementById('dashActiveInvestmentStatus');
+    const accrualWrapEl = document.getElementById('dashActiveAccrualWrap');
+    const growthEl = document.getElementById('dashGrowthPercent');
+
+    if (activeInv) {
+      let rate = Number(activeInv.dailyRate);
+      if (!rate || isNaN(rate)) {
+        const pName = (activeInv.planName || u.tier || '').toLowerCase();
+        if (pName.includes('silver')) rate = 0.15;
+        else if (pName.includes('gold') && (pName.includes('plan') || pName.includes('18%'))) rate = 0.18;
+        else if (pName.includes('diamond')) rate = 0.20;
+        else if (pName.includes('btc') || pName.includes('bitcoin')) rate = 0.14;
+        else if (pName.includes('eth') || pName.includes('ethereum')) rate = 0.12;
+        else if (pName.includes('bullion')) rate = 0.08;
+        else rate = 0.10;
+        activeInv.dailyRate = rate;
+      }
+      const numAmt = Number(String(activeInv.amount).replace(/[^0-9.]/g, '')) || 0;
+      activeInv.amount = numAmt;
+      const dailyEarn = Number(activeInv.dailyProfit) || (numAmt * rate);
+      activeInv.dailyProfit = dailyEarn;
+    }
+
+    if (activeInv && (activeInv.status === 'Active' || activeInv.status === 'Compounding')) {
+      // APPROVED & ACTIVE: Live yield accrual runs
+      if (invNameEl) invNameEl.innerText = activeInv.planName || activeInv.tier || 'Active Investment Plan';
+      if (invAmtEl) invAmtEl.innerText = '$' + (Number(activeInv.amount) || 0).toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2});
+      const dailyEarn = activeInv.dailyProfit || (Number(activeInv.amount) * (activeInv.dailyRate || 0.1));
+      if (invProfitEl) invProfitEl.innerText = '+$' + Number(dailyEarn).toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2}) + ' / day';
+      if (liquidEl) liquidEl.innerText = '+$' + Number(dailyEarn).toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2}) + ' / day';
+      if (liquidSub) liquidSub.innerHTML = `Available to withdraw: <strong>$${(Number(u.liquidUSD) || Number(dailyEarn)).toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2})}</strong> • Paid daily`;
+      if (invStatusEl) {
+        invStatusEl.className = 'inst-status-badge inst-status-completed';
+        invStatusEl.style.cssText = 'font-size:0.68rem; padding:0.18rem 0.55rem; margin-left:auto;';
+        invStatusEl.innerHTML = '<i class="fas fa-circle-check" style="font-size:0.55rem; color:#0C855B;"></i> Active &amp; Compounding';
+      }
+      if (accrualWrapEl) {
+        accrualWrapEl.innerHTML = `• Live Yield: <strong style="color:#0C855B;" id="dashActiveAccruedProfit">+$${(Number(activeInv.accruedProfit) || dailyEarn).toFixed(2)}</strong>`;
+        accrualWrapEl.style.display = 'inline';
+      }
+      if (growthEl) growthEl.innerText = `+${((activeInv.dailyRate || 0.1) * 100).toFixed(0)}.00%`;
+
+      // Start live compounding return counter
+      if (window.startLiveInvestmentAccrual) {
+        window.startLiveInvestmentAccrual();
+      }
+    } else if (activeInv && (activeInv.status === 'Pending Approval' || activeInv.status === 'Pending' || activeInv.status === 'Pending Verification')) {
+      // SUBMITTED BUT PENDING DESK APPROVAL: Must be approved before live yield starts
+      if (invNameEl) invNameEl.innerText = activeInv.planName || activeInv.tier || 'Pending Investment Plan';
+      if (invAmtEl) invAmtEl.innerText = '$' + (Number(activeInv.amount) || 0).toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2});
+      const dailyEarn = activeInv.dailyProfit || (Number(activeInv.amount) * (activeInv.dailyRate || 0.1));
+      if (invProfitEl) invProfitEl.innerText = '+$' + Number(dailyEarn).toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2}) + ' / day (Starts on Approval)';
+      if (liquidEl) liquidEl.innerText = '+$' + Number(dailyEarn).toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2}) + ' / day';
+      if (liquidSub) liquidSub.innerHTML = '<span style="color:#D97706; font-weight:700;"><i class="fas fa-clock"></i> Starts upon desk approval</span>';
+      if (invStatusEl) {
+        invStatusEl.className = 'inst-status-badge inst-status-pending';
+        invStatusEl.style.cssText = 'font-size:0.68rem; padding:0.18rem 0.55rem; margin-left:auto; background:#FEF3C7; color:#B45309; border:1px solid #FCD34D; font-weight:700;';
+        invStatusEl.innerHTML = '<i class="fas fa-clock" style="font-size:0.55rem; color:#D97706;"></i> Pending Desk Approval';
+      }
+      if (accrualWrapEl) {
+        accrualWrapEl.innerHTML = '• Live Yield: <strong style="color:#D97706;">Awaiting Desk Approval</strong>';
+        accrualWrapEl.style.display = 'inline';
+      }
+      if (growthEl) growthEl.innerText = '+0.00%';
+
+      // Live yield does NOT start until approved
+      if (window.liveYieldInterval) clearInterval(window.liveYieldInterval);
+    } else {
+      if (invNameEl) invNameEl.innerText = 'No Active Investment';
+      if (invAmtEl) invAmtEl.innerText = '$0.00';
+      if (invProfitEl) invProfitEl.innerText = '$0.00 / day';
+      if (liquidEl) liquidEl.innerText = '$' + (Number(u.liquidUSD) || 0).toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2});
+      if (liquidSub) liquidSub.innerText = 'Ready to withdraw or invest in a new plan';
+      if (invStatusEl) {
+        invStatusEl.className = 'inst-status-badge inst-status-pending';
+        invStatusEl.style.cssText = 'font-size:0.68rem; padding:0.15rem 0.5rem; margin-left:auto;';
+        invStatusEl.innerHTML = '<i class="fas fa-circle" style="font-size:0.4rem; color:#8FA89B;"></i> No Active Plan';
+      }
+      if (accrualWrapEl) accrualWrapEl.style.display = 'none';
+      if (growthEl) growthEl.innerText = '+0.00%';
+      if (window.liveYieldInterval) clearInterval(window.liveYieldInterval);
+    }
+
+    // Dynamic withdrawal options with actual user balances
+    const wdSelect = document.getElementById('wdWalletSelect');
+    if (wdSelect) {
+      const liqFormatted = (Number(u.liquidUSD) || 0).toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2});
+      wdSelect.innerHTML = `
+        <option value="USD">USD Liquid Balance ($${liqFormatted} Available)</option>
+        <option value="BTC">Bitcoin (0.0000 BTC Available)</option>
+        <option value="ETH">Ethereum (0.0000 ETH Available)</option>
+        <option value="USDT">Tether (USDT TRC-20)</option>
+      `;
+    }
+
+    // Settings Profile Card Display
+    const settingNameEl = document.getElementById('settingDisplayName');
+    if (settingNameEl) settingNameEl.innerText = u.name;
+
+    const settingEmailEl = document.getElementById('settingDisplayEmail');
+    if (settingEmailEl) settingEmailEl.innerText = u.email || 'No email registered';
+
+    const settingUserIdEl = document.getElementById('settingDisplayUserId');
+    if (settingUserIdEl) {
+      const rawId = (u.id || '').replace(/^USR-/, '');
+      settingUserIdEl.innerText = rawId ? `#ARV-${rawId.slice(0, 8).toUpperCase()}` : '#ARV-CLIENT';
+    }
+
+    const settingTierEl = document.getElementById('settingDisplayTier');
+    if (settingTierEl) settingTierEl.innerText = u.tier || 'Standard Investor';
+
+    const settingRefEl = document.getElementById('settingDisplayRefCode');
+    if (settingRefEl) {
+      settingRefEl.innerText = u.referralCode || (u.id ? 'ARV-' + u.id.slice(0, 6).toUpperCase() : 'ARV-VIP');
+    }
+
+    const settingAvatarChip = document.getElementById('settingAvatarChip');
+    if (settingAvatarChip) settingAvatarChip.innerText = initials;
+
+    // Settings Inputs
+    const nameInput = document.getElementById('settingFullName');
+    const emailInput = document.getElementById('settingEmail');
+    const phoneInput = document.getElementById('settingPhone');
+    const countryInput = document.getElementById('settingCountry');
+
+    if (nameInput) nameInput.value = u.name;
+    if (emailInput) emailInput.value = u.email;
+    if (phoneInput) phoneInput.value = u.phone || '';
+    if (countryInput) countryInput.value = u.country || 'United States';
+
+    // Synchronize Referral UI if service is loaded
+    if (window.valterraReferral && window.valterraReferral.renderReferralUI) {
+      try {
+        window.valterraReferral.renderReferralUI(u);
+      } catch (e) {
+        console.warn('Referral UI sync notice:', e);
+      }
+    }
+
+    // Transactions Table
+    if (window.renderFullTxTable) {
+      if (window.filterTxCategory && window.currentTxFilter && window.currentTxFilter !== 'all') {
+        window.filterTxCategory(window.currentTxFilter);
+      } else {
+        window.renderFullTxTable(investorState.transactions);
+      }
+    }
+
+    // Active Investments Table
+    if (window.renderActiveInvestmentsTable) {
+      window.renderActiveInvestmentsTable(investorState.user.activeInvestments);
+    }
+
+    // Sync Referral Program UI via Referral API
+    if (window.valterraReferral) {
+      window.valterraReferral.renderReferralUI(u);
+    }
+
+    // Synchronize desktop and mobile navigation header state
+    if (window.updateHeaderAuthUI) {
+      window.updateHeaderAuthUI();
+    }
+  };
+
+  // 2. Global Tab Navigation
+  window.switchInstTab = function(tabId, el) {
+    document.querySelectorAll('.inst-dash-tab-pane').forEach(p => p.classList.remove('active'));
+    document.querySelectorAll('.inst-sidebar-link').forEach(l => l.classList.remove('active'));
+    document.querySelectorAll('.inst-bottom-nav-item').forEach(b => b.classList.remove('active'));
+
+    const pane = document.getElementById(`pane-${tabId}`);
+    if (pane) {
+      pane.classList.add('active');
+    }
+
+    let activePill = null;
+    if (el && el.classList.contains('inst-sidebar-link')) {
+      el.classList.add('active');
+      activePill = el;
+    } else {
+      const link = document.querySelector(`.inst-sidebar-link[href="#dash-${tabId}"]`) ||
+                   document.querySelector(`.inst-sidebar-link[onclick*="'${tabId}'"]`);
+      if (link) {
+        link.classList.add('active');
+        activePill = link;
+      }
+    }
+
+    if (activePill && activePill.scrollIntoView && window.innerWidth <= 900) {
+      activePill.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+    }
+
+    const bNav = document.querySelector(`.inst-bottom-nav-item[data-tab="${tabId}"]`);
+    if (bNav) bNav.classList.add('active');
+
+    // Scroll to top of dashboard content on tab switch
+    const content = document.querySelector('.inst-dash-content');
+    if (content) content.scrollTop = 0;
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+
+    // Trigger charts redraw if switching to home or portfolio
+    if (tabId === 'home' && window.valterraCharts) {
+      setTimeout(() => {
+        window.valterraCharts.initGrowthChart();
+        window.valterraCharts.initDonutChart();
+      }, 100);
+    }
+
+    if (tabId === 'deposits') {
+      if (window.syncClientDepositFromSupabase) {
+        window.syncClientDepositFromSupabase();
+      } else if (window.syncClientDepositView) {
+        window.syncClientDepositView();
+      } else {
+        window.renderQrCode('bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq');
+      }
+    }
+
+    if (tabId === 'transactions') {
+      window.renderFullTxTable(investorState.transactions);
+    }
+  };
+
+  // =========================================================================
+  // GOOGLE reCAPTCHA v3 CONTROLLER (SCORE-BASED INVISIBLE PROTECTION)
+  // =========================================================================
+  window.RECAPTCHA_SITE_KEY = '6Lep0TEuAAAAAKe1isyIBLB7sRayzg_xZeWe6K9f';
+
+  window.executeRecaptchaV3 = function(actionName) {
+    return new Promise((resolve) => {
+      if (!window.grecaptcha || !window.grecaptcha.ready) {
+        return resolve(null);
+      }
+      try {
+        window.grecaptcha.ready(function() {
+          window.grecaptcha.execute(window.RECAPTCHA_SITE_KEY, { action: actionName || 'submit' })
+            .then(function(token) {
+              resolve(token);
+            })
+            .catch(function(err) {
+              console.warn('reCAPTCHA v3 execute warning:', err);
+              resolve(null);
+            });
+        });
+      } catch (e) {
+        console.warn('reCAPTCHA v3 error:', e);
+        resolve(null);
+      }
+    });
+  };
+
+  // Real-time email legitimacy checker
+  window.checkSignupEmailLegitimacy = async function(email) {
+    const input = document.getElementById('kycEmail');
+    const errBox = document.getElementById('kycEmailError');
+    const clean = (email || '').trim();
+    if (!clean) {
+      if (input) {
+        input.style.borderColor = '';
+        input.style.backgroundColor = '';
+      }
+      if (errBox) errBox.style.display = 'none';
+      return false;
+    }
+
+    if (window.valterraEmailSecurity) {
+      const check = await window.valterraEmailSecurity.verifyEmail(clean);
+      if (!check.valid) {
+        if (input) {
+          input.style.borderColor = '#DC2626';
+          input.style.backgroundColor = '#FEF2F2';
+        }
+        if (errBox) {
+          errBox.querySelector('span').innerText = check.reason;
+          errBox.style.display = 'block';
+        }
+        return false;
+      } else {
+        if (input) {
+          input.style.borderColor = '#10B981';
+          input.style.backgroundColor = '#F0FDF4';
+        }
+        if (errBox) errBox.style.display = 'none';
+        return true;
+      }
+    }
+    return true;
+  };
+
+  // Step 1 Validation Handler: blocks progression if email is fake or invalid
+  window.handleKycStep1Submit = async function(e) {
+    if (e && e.preventDefault) e.preventDefault();
+    const name = document.getElementById('kycFullName')?.value.trim();
+    const email = document.getElementById('kycEmail')?.value.trim();
+
+    if (!name || name.length < 2) {
+      window.showToast('Please provide your full legal name.', 'error');
+      document.getElementById('kycFullName')?.focus();
+      return;
+    }
+
+    if (!email) {
+      window.showToast('Please provide your email address.', 'error');
+      document.getElementById('kycEmail')?.focus();
+      return;
+    }
+
+    if (window.valterraEmailSecurity) {
+      const btn = document.querySelector('#kycPanel1 button[type="submit"]');
+      const oldHtml = btn ? btn.innerHTML : '';
+      if (btn) {
+        btn.disabled = true;
+        btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Checking Email...';
+      }
+
+      try {
+        const verifyRes = await window.valterraEmailSecurity.verifyEmail(email);
+        if (!verifyRes.valid) {
+          window.showToast('⛔ ' + verifyRes.reason, 'error');
+          const input = document.getElementById('kycEmail');
+          const errBox = document.getElementById('kycEmailError');
+          if (input) {
+            input.style.borderColor = '#DC2626';
+            input.style.backgroundColor = '#FEF2F2';
+            input.focus();
+          }
+          if (errBox) {
+            errBox.querySelector('span').innerText = verifyRes.reason;
+            errBox.style.display = 'block';
+          }
+          return;
+        } else {
+          const input = document.getElementById('kycEmail');
+          const errBox = document.getElementById('kycEmailError');
+          if (input) {
+            input.style.borderColor = '#10B981';
+            input.style.backgroundColor = '#F0FDF4';
+          }
+          if (errBox) errBox.style.display = 'none';
+        }
+      } finally {
+        if (btn) {
+          btn.disabled = false;
+          btn.innerHTML = oldHtml;
+        }
+      }
+    }
+
+    window.goToKycStep(2);
+  };
+
+  // 3. Registration Stepper (Personal Info & Password)
+  window.goToKycStep = function(stepNum) {
+    document.querySelectorAll('.kyc-step-panel').forEach(p => p.classList.remove('active'));
+    document.querySelectorAll('.kyc-step-item').forEach(item => item.classList.remove('active'));
+
+    const targetPanel = document.getElementById(`kycPanel${stepNum}`);
+    if (targetPanel) targetPanel.classList.add('active');
+
+    for (let i = 1; i <= stepNum; i++) {
+      const indicator = document.getElementById(`stepIndicator${i}`);
+      if (indicator) {
+        if (i === stepNum) indicator.classList.add('active');
+        if (i < stepNum) indicator.classList.add('completed');
+      }
+    }
+
+
+    // If step 5 (completion), register new user into Admin DB
+    if (stepNum === 5 && window.valterraAdmin && window.valterraAdmin.registerNewUser) {
+      const name = document.getElementById('kycFullName')?.value.trim() || 'New Institutional Investor';
+      const email = document.getElementById('kycEmail')?.value.trim() || '';
+      const phone = document.getElementById('kycPhone')?.value.trim() || '';
+      const country = document.getElementById('kycCountry')?.value.trim() || 'United States';
+      
+      window.valterraAdmin.registerNewUser({
+        name: name,
+        email: email,
+        phone: phone,
+        country: country,
+        tier: 'Standard Investor',
+        portfolioVal: 0.00,
+        profitVal: 0.00,
+        liquidUSD: 0.00,
+        goldOz: 0.00,
+        cryptoCoins: 0,
+        activeInvestments: [],
+        transactions: [],
+        referralPartners: 0,
+        referralCommission: 0.00
+      });
+      window.syncActiveInvestorState();
+
+      if (window.pendingInvestment) {
+        window.pendingInvestment = null;
+        try {
+          sessionStorage.removeItem('valterra_selected_plan');
+          sessionStorage.removeItem('valterra_selected_amount');
+        } catch (e) {}
+      }
+      window.navigateTo('signin');
+    }
+  };
+
+  // Complete Registration & Open Dashboard (2-Step Streamlined Setup)
+  window.completeRegistration = async function() {
+    // Generate & Validate reCAPTCHA v3 bot protection
+    try {
+      const token = await window.executeRecaptchaV3('register');
+      if (token) {
+        const verifyRes = await fetch('/api/verify-recaptcha', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ token: token })
+        });
+        if (verifyRes.status === 403) {
+          const resData = await verifyRes.json().catch(() => ({}));
+          if (resData.isBot) {
+            window.showToast('⛔ Automated bot registration blocked by Google reCAPTCHA.', 'error');
+            return false;
+          }
+        }
+      }
+    } catch (e) {
+      console.warn('reCAPTCHA execution note:', e);
+    }
+
+    const name = document.getElementById('kycFullName')?.value.trim() || 'New Investor';
+    const email = document.getElementById('kycEmail')?.value.trim() || '';
+    const phone = document.getElementById('kycPhone')?.value.trim() || '';
+    const country = document.getElementById('kycCountry')?.value.trim() || 'United States';
+    const password = document.getElementById('kycPassword')?.value || '';
+    const passConfirm = document.getElementById('kycPasswordConfirm')?.value || '';
+    const referral = document.getElementById('kycReferral')?.value.trim() || '';
+
+    if (!name || name.length < 2) {
+      window.showToast('Please provide your full legal name.', 'error');
+      window.goToKycStep(1);
+      document.getElementById('kycFullName')?.focus();
+      return false;
+    }
+
+    if (!email) {
+      window.showToast('Please provide your email address.', 'error');
+      window.goToKycStep(1);
+      document.getElementById('kycEmail')?.focus();
+      return false;
+    }
+
+    if (!password || password.length < 8) {
+      window.showToast('Password must be at least 8 characters with numbers and symbols.', 'error');
+      document.getElementById('kycPassword')?.focus();
+      return false;
+    }
+
+    if (passConfirm && password !== passConfirm) {
+      window.showToast('Passwords do not match. Please verify your password.', 'error');
+      document.getElementById('kycPasswordConfirm')?.focus();
+      return false;
+    }
+
+    // Strict Anti-Fake Email Validation before creating account
+    if (window.valterraEmailSecurity) {
+      const emailCheck = await window.valterraEmailSecurity.verifyEmail(email);
+      if (!emailCheck.valid) {
+        window.showToast('⛔ Registration Blocked: ' + emailCheck.reason, 'error');
+        window.goToKycStep(1);
+        const input = document.getElementById('kycEmail');
+        const errBox = document.getElementById('kycEmailError');
+        if (input) {
+          input.style.borderColor = '#DC2626';
+          input.style.backgroundColor = '#FEF2F2';
+          input.focus();
+        }
+        if (errBox) {
+          errBox.querySelector('span').innerText = emailCheck.reason;
+          errBox.style.display = 'block';
+        }
+        return false;
+      }
+    }
+
+    const selectedPlan = document.getElementById('kycSelectedPlan')?.value.trim() 
+      || window.pendingInvestment?.planName 
+      || sessionStorage.getItem('valterra_selected_plan') 
+      || 'Standard Investor';
+
+    const isRealPlan = Boolean(selectedPlan && selectedPlan !== 'Standard Investor');
+
+    // Supabase Backend Registration (if configured)
+    let signupSessionToken = null;
+    if (window.isSupabaseConfigured && window.isSupabaseConfigured()) {
+      try {
+        const sbRes = await window.sbSignUp(email, password, {
+          fullName: name,
+          phone: phone,
+          selectedPlan: selectedPlan,
+          referralCode: referral
+        });
+        if (!sbRes.success && !sbRes.mock) {
+          console.warn('Supabase registration notice:', sbRes.error);
+          if (sbRes.error && (sbRes.error.toLowerCase().includes('already') || sbRes.error.toLowerCase().includes('exists'))) {
+            window.showToast('An account with this email address already exists. Please log in.', 'error');
+            return false;
+          }
+          window.showToast(sbRes.error || 'Registration error: Please try again.', 'error');
+          return false;
+        } else if (sbRes.user) {
+          investorState.user.id = sbRes.user.id;
+          signupSessionToken = sbRes.session?.access_token || null;
+        }
+      } catch (sbErr) {
+        console.warn('Supabase registration notice:', sbErr);
+      }
+    }
+
+    const assignedUserId = investorState.user.id || ('USR-' + Math.floor(1000 + Math.random() * 9000) + '-CH');
+    investorState.user.id = assignedUserId;
+
+    // Check for selected plan intent & configure initial pending contract & queue record
+    let initialInvestments = [];
+    let initialTransactions = [];
+    let pendingDepRecord = null;
+
+    if (isRealPlan) {
+      let planAmt = 1000;
+      if (window.pendingInvestment && Number(window.pendingInvestment.amount) > 0) {
+        planAmt = Number(window.pendingInvestment.amount);
+      } else {
+        const storedAmt = sessionStorage.getItem('valterra_selected_amount');
+        if (storedAmt && Number(storedAmt) > 0) {
+          planAmt = Number(storedAmt);
+        } else {
+          const lower = selectedPlan.toLowerCase();
+          if (lower.includes('silver')) planAmt = 2000;
+          else if (lower.includes('gold') && (lower.includes('plan') || lower.includes('18%'))) planAmt = 5000;
+          else if (lower.includes('diamond')) planAmt = 10000;
+          else if (lower.includes('bronze')) planAmt = 500;
+          else if (lower.includes('btc') || lower.includes('bitcoin')) planAmt = 5000;
+          else if (lower.includes('eth') || lower.includes('ethereum')) planAmt = 5000;
+          else if (lower.includes('bullion')) planAmt = 2684;
+        }
+      }
+
+      let rate = 0.10;
+      const lower = selectedPlan.toLowerCase();
+      if (lower.includes('silver')) rate = 0.15;
+      else if (lower.includes('gold') && (lower.includes('plan') || lower.includes('18%'))) rate = 0.18;
+      else if (lower.includes('diamond')) rate = 0.20;
+      else if (lower.includes('btc') || lower.includes('bitcoin')) rate = 0.14;
+      else if (lower.includes('eth') || lower.includes('ethereum')) rate = 0.12;
+      else if (lower.includes('bullion')) rate = 0.08;
+
+      const fundingMethod = window.pendingInvestment?.fundingMethod || 'crypto';
+      const coin = window.pendingInvestment?.coin || 'BTC';
+      const txHash = window.pendingInvestment?.txHash || ('0x' + Math.random().toString(16).substring(2, 10));
+      const now = new Date();
+      const dateStr = now.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+      const contractId = 'INV-' + Math.floor(1000 + Math.random() * 9000) + '-ACT';
+      const depId = window.valterraNewId('DEP-PLAN');
+      const dailyProfitVal = Number((planAmt * rate).toFixed(2));
+
+      const invContract = {
+        id: contractId,
+        planName: selectedPlan,
+        amount: planAmt,
+        dailyRate: rate,
+        dailyProfit: dailyProfitVal,
+        startDate: dateStr,
+        startTimestamp: null, // Pending desk approval; yield starts on admin approval
+        status: 'Pending Approval',
+        accruedProfit: 0.00,
+        totalEarned: 0.00,
+        fundingMethod: fundingMethod,
+        coin: coin,
+        txHash: txHash
+      };
+      initialInvestments.push(invContract);
+
+      pendingDepRecord = {
+        id: depId,
+        contractId: contractId,
+        planName: selectedPlan,
+        userId: assignedUserId,
+        userName: name,
+        userEmail: email,
+        coin: coin,
+        coinAmount: `$${planAmt.toLocaleString(undefined, {minimumFractionDigits: 2})} (${coin})`,
+        usdAmount: planAmt,
+        network: (fundingMethod === 'balance') ? 'Account Balance' : coin,
+        txHash: txHash,
+        status: 'Pending',
+        fundingMethod: fundingMethod,
+        date: dateStr
+      };
+
+      initialTransactions.push({
+        date: dateStr,
+        type: 'Plan Subscription Request',
+        category: 'deposit',
+        asset: `${selectedPlan} (${coin})`,
+        amount: `+$${planAmt.toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2})}`,
+        txid: txHash,
+        status: 'Pending Desk Verification'
+      });
+    }
+
+    investorState.user.name = name;
+    investorState.user.email = email;
+    investorState.user.tier = selectedPlan;
+    investorState.user.portfolioVal = 0.00;
+    investorState.user.profitVal = 0.00;
+    investorState.user.liquidUSD = 0.00;
+    investorState.user.goldOz = 0.00;
+    investorState.user.cryptoCoins = 0;
+    investorState.user.activeInvestments = initialInvestments;
+    investorState.transactions = initialTransactions;
+    investorState.user.is_verified = false;
+    investorState.user.verification_status = 'pending';
+    investorState.user.isLoggedIn = false;
+
+    // Store pending verification context strictly in per-tab sessionStorage
+    sessionStorage.setItem('valterra_pending_verification', JSON.stringify({
+      id: assignedUserId,
+      name: name,
+      email: email,
+      phone: phone,
+      country: country,
+      tier: selectedPlan
+    }));
+    sessionStorage.setItem('valterra_pending_email', email);
+
+    // Explicitly guarantee user is NOT authenticated after signup
+    sessionStorage.removeItem('valterra_session_active');
+    sessionStorage.removeItem('valterra_active_user_id');
+    sessionStorage.setItem('valterra_logged_out', 'true');
+
+    if (window.valterraAdmin) {
+      if (window.valterraAdmin.registerNewUser) {
+        window.valterraAdmin.registerNewUser({
+          id: assignedUserId,
+          name: name,
+          email: email,
+          phone: phone,
+          country: country,
+          tier: selectedPlan,
+          is_verified: false,
+          verification_status: 'pending',
+          status: 'Pending Review',
+          setActive: false, // DO NOT set active user!
+          portfolioVal: 0.00,
+          profitVal: 0.00,
+          liquidUSD: 0.00,
+          goldOz: 0.00,
+          cryptoCoins: 0,
+          activeInvestments: initialInvestments,
+          transactions: initialTransactions,
+          referralPartners: 0,
+          referralCommission: 0.00
+        });
+      }
+
+      if (pendingDepRecord && window.valterraAdmin.recordDeposit) {
+        window.valterraAdmin.recordDeposit(pendingDepRecord);
+      }
+
+      if (initialInvestments.length > 0 && window.valterraAdmin.setStoredUserInvestments) {
+        window.valterraAdmin.setStoredUserInvestments(assignedUserId, email, initialInvestments);
+      }
+
+      window.valterraAdmin.setActiveUserId(null);
+    }
+
+    // Mark account as pending verification in live Supabase before terminating signup session
+    try {
+      const verifyHeaders = { 'Content-Type': 'application/json' };
+      if (signupSessionToken) verifyHeaders.Authorization = `Bearer ${signupSessionToken}`;
+      await fetch('/api/verify-email', {
+        method: 'POST',
+        headers: verifyHeaders,
+        body: JSON.stringify({
+          action: 'init_pending',
+          id: assignedUserId,
+          email: email.trim().toLowerCase()
+        })
+      }).catch(() => {});
+
+      // If signup returned a short-lived session token and initial transactions exist, persist to PLATFORM_STATE
+      if (signupSessionToken && window.valterraPlatform && (initialInvestments.length > 0 || initialTransactions.length > 0)) {
+        const ops = [];
+        if (initialInvestments.length > 0) {
+          ops.push({ op: 'setInvestments', userId: assignedUserId, investments: initialInvestments });
+        }
+        if (initialTransactions.length > 0) {
+          ops.push({ op: 'setTransactions', userId: assignedUserId, transactions: initialTransactions });
+        }
+        if (ops.length > 0) {
+          await window.valterraPlatform.apply(ops).catch(() => {});
+        }
+      }
+    } catch (e) {}
+
+    // Ensure zero active Supabase session remains after initial sign-up
+    if (window.sbSignOut) {
+      try { await window.sbSignOut(); } catch (e) {}
+    }
+
+
+    // Dispatch 6-digit cryptographic verification token via SMTP service
+    if (window.valterraSMTP && window.valterraSMTP.sendActivationEmail) {
+      window.valterraSMTP.sendActivationEmail(name, email);
+    }
+
+    if (window.renderActiveInvestmentsTable) {
+      window.renderActiveInvestmentsTable(initialInvestments);
+    }
+
+    // Clean navigation directly to verify-email without popup notification
+    window.navigateTo('verify-email');
+
+    if (window.pendingInvestment) {
+      window.pendingInvestment = null;
+      try {
+        sessionStorage.removeItem('valterra_selected_plan');
+        sessionStorage.removeItem('valterra_selected_amount');
+      } catch (e) {}
+    }
+  };
+
+  // Fallback alias for triggerSmtpActivation
+  window.triggerSmtpActivation = function() {
+    window.completeRegistration();
+  };
+
+  // OTP Input Jump
+  window.handleOtpInput = function(el, index) {
+    el.value = el.value.replace(/[^0-9]/g, '');
+    if (el.value && index < 6) {
+      const next = document.getElementById(`otpDigit${index + 1}`);
+      if (next) next.focus();
+    }
+  };
+
+  // OTP Backspace Handler
+  window.handleOtpKeydown = function(e, index) {
+    if (e.key === 'Backspace' && !e.target.value && index > 1) {
+      const prev = document.getElementById(`otpDigit${index - 1}`);
+      if (prev) prev.focus();
+    }
+  };
+
+  // -------------------------------------------------------------------------
+  // EMAIL ACTIVATION LINK & VERIFICATION CONFIRMATION SERVICE
+  // -------------------------------------------------------------------------
+
+  // Open user's appropriate email client (Gmail, Outlook, Yahoo, Proton, iCloud, etc.)
+  window.openUserMailClient = function() {
+    let pending = null;
+    try {
+      const raw = sessionStorage.getItem('valterra_pending_verification');
+      if (raw) pending = JSON.parse(raw);
+    } catch (e) {}
+    const email = pending?.email || investorState.user?.email || sessionStorage.getItem('valterra_pending_email') || '';
+    const domain = email.includes('@') ? email.split('@')[1].toLowerCase() : '';
+
+    let mailUrl = '';
+    if (domain.includes('gmail.com')) {
+      mailUrl = 'https://mail.google.com/mail/u/0/#inbox';
+    } else if (domain.includes('outlook') || domain.includes('hotmail') || domain.includes('live.com') || domain.includes('msn.com')) {
+      mailUrl = 'https://outlook.live.com/mail/0/inbox';
+    } else if (domain.includes('yahoo')) {
+      mailUrl = 'https://mail.yahoo.com';
+    } else if (domain.includes('proton') || domain.includes('protonmail')) {
+      mailUrl = 'https://mail.proton.me';
+    } else if (domain.includes('icloud')) {
+      mailUrl = 'https://www.icloud.com/mail';
+    } else if (domain.includes('zoho')) {
+      mailUrl = 'https://mail.zoho.com';
+    } else if (email) {
+      mailUrl = `mailto:${email}`;
+    } else {
+      mailUrl = 'https://mail.google.com';
+    }
+
+    window.showToast(`Opening your email inbox (${email || 'Webmail'})...`, 'info');
+    try {
+      window.open(mailUrl, '_blank', 'noopener,noreferrer');
+    } catch (e) {
+      window.location.href = mailUrl;
+    }
+  };
+
+  // Confirm user's email address (called when user clicks confirmation link or confirms on screen)
+  window.confirmUserEmailFromLink = async function(emailOverride) {
+    let pending = null;
+    try {
+      const raw = sessionStorage.getItem('valterra_pending_verification');
+      if (raw) pending = JSON.parse(raw);
+    } catch (e) {}
+
+    let urlEmail = '';
+    const initialCb = (typeof window.getInitialAuthCallback === 'function') ? window.getInitialAuthCallback() : null;
+    if (initialCb) initialCb.handled = true;
+    try {
+      const searchParams = new URLSearchParams(window.location.search);
+      const rawHash = window.location.hash || '';
+      const hashQuery = rawHash.includes('?') ? rawHash.substring(rawHash.indexOf('?')) : '';
+      const hashParams = new URLSearchParams(hashQuery);
+      urlEmail = searchParams.get('email') || hashParams.get('email') || (initialCb && initialCb.email) || '';
+    } catch (e) {}
+
+    // Read the verified user from Supabase's email confirmation callback BEFORE signing out,
+    // because email links opened in a new tab have empty sessionStorage and no ?email= param.
+    let sbCallbackUser = null;
+    let cbAccessToken = '';
+    const sb = window.getSupabaseClient ? window.getSupabaseClient() : null;
+    if (sb && sb.auth) {
+      try {
+        const searchParams = new URLSearchParams(window.location.search);
+        const rawHash = window.location.hash || '';
+        const hashParams = new URLSearchParams(rawHash.replace(/^#/, ''));
+        const pkceCode = searchParams.get('code') || (initialCb && initialCb.code) || '';
+        const tokenHash = searchParams.get('token_hash') || hashParams.get('token_hash') || (initialCb && initialCb.tokenHash) || '';
+        const rawOtpType = (searchParams.get('type') || hashParams.get('type') || (initialCb && initialCb.type) || 'signup').toLowerCase();
+        const otpType = rawOtpType === 'email_confirmation' ? 'signup' : rawOtpType;
+        const hashToken = hashParams.get('access_token') || (initialCb && initialCb.accessToken) || '';
+
+        const { data: sessData } = await sb.auth.getSession();
+        if (sessData && sessData.session && sessData.session.user) {
+          sbCallbackUser = sessData.session.user;
+          cbAccessToken = sessData.session.access_token || '';
+        } else if (pkceCode && typeof sb.auth.exchangeCodeForSession === 'function') {
+          const { data: codeData } = await sb.auth.exchangeCodeForSession(pkceCode).catch(() => ({ data: null }));
+          if (codeData && codeData.user) {
+            sbCallbackUser = codeData.user;
+            cbAccessToken = codeData.session?.access_token || '';
+          }
+        } else if (tokenHash && typeof sb.auth.verifyOtp === 'function') {
+          const { data: otpData } = await sb.auth.verifyOtp({ token_hash: tokenHash, type: otpType }).catch(() => ({ data: null }));
+          if (otpData && otpData.user) {
+            sbCallbackUser = otpData.user;
+            cbAccessToken = otpData.session?.access_token || '';
+          }
+        } else if (hashToken && typeof sb.auth.getUser === 'function') {
+          const { data: uData } = await sb.auth.getUser(hashToken).catch(() => ({ data: null }));
+          if (uData && uData.user) {
+            sbCallbackUser = uData.user;
+            cbAccessToken = hashToken;
+          }
+        }
+      } catch (e) {}
+    }
+
+    const targetEmail = (emailOverride || urlEmail || sbCallbackUser?.email || pending?.email || investorState.user?.email || sessionStorage.getItem('valterra_pending_email') || '').trim();
+    const cleanEmail = targetEmail.toLowerCase();
+    const targetId = sbCallbackUser?.id || pending?.id || investorState.user?.id;
+
+    // Remove one-time confirmation params from the search string before redirecting
+    try {
+      const cleanParams = new URLSearchParams(window.location.search);
+      if (cleanParams.has('code') || cleanParams.has('token_hash') || cleanParams.has('type')) {
+        cleanParams.delete('code');
+        cleanParams.delete('token_hash');
+        cleanParams.delete('type');
+        const qs = cleanParams.toString();
+        history.replaceState(null, '', window.location.pathname + (qs ? `?${qs}` : '') + (window.location.hash || ''));
+      }
+    } catch (e) {}
+
+    // Email verification NEVER keeps or creates an authenticated session.
+    if (window.sbSignOut) {
+      try { await window.sbSignOut(); } catch (e) {}
+    }
+
+    // 1. Update in-memory user cache if present
+    if (window.valterraAdmin) {
+      const allUsers = window.valterraAdmin.getAllUsers();
+      const u = (cleanEmail ? allUsers.find(x => x.email && x.email.toLowerCase() === cleanEmail) : null) ||
+                (targetId ? window.valterraAdmin.getUserById(targetId) : null);
+      if (u) {
+        u.is_verified = true;
+        u.verification_status = 'verified';
+        if (u.status === 'Pending Review' || u.status === 'pending') {
+          u.status = 'Active';
+        }
+        window.valterraAdmin.saveUsers();
+      }
+      // CRITICAL: DO NOT set active user ID! Email verification must not create an active session!
+      window.valterraAdmin.setActiveUserId(null);
+    }
+
+    // 2. Persist email verification status directly to live Supabase storage without creating a session
+    if (cleanEmail || targetId) {
+      try {
+        const confirmHeaders = { 'Content-Type': 'application/json' };
+        if (cbAccessToken) confirmHeaders.Authorization = `Bearer ${cbAccessToken}`;
+        await fetch('/api/verify-email', {
+          method: 'POST',
+          headers: confirmHeaders,
+          body: JSON.stringify({
+            action: 'confirm',
+            id: targetId || '',
+            email: cleanEmail
+          })
+        });
+      } catch (e) {}
+    }
+
+    // 3. Activate investor state as verified (ready for manual sign in)
+    investorState.user.is_verified = true;
+    investorState.user.verification_status = 'verified';
+    investorState.user.isLoggedIn = false;
+    if (cleanEmail && !investorState.user.email) investorState.user.email = cleanEmail;
+    if (investorState.user.status === 'Pending Review' || investorState.user.status === 'pending') {
+      investorState.user.status = 'Active';
+    }
+
+    // 4. Clean up temporary registration session state & strictly guarantee user is NOT authenticated
+    sessionStorage.removeItem('valterra_session_active');
+    sessionStorage.removeItem('valterra_pending_verification');
+    sessionStorage.removeItem('valterra_pending_email');
+    sessionStorage.removeItem('valterra_active_user_id');
+    sessionStorage.setItem('valterra_logged_out', 'true');
+    if (window.valterraAdmin) window.valterraAdmin.setActiveUserId(null);
+
+    window.syncActiveInvestorState();
+    if (window.updateHeaderAuthUI) window.updateHeaderAuthUI();
+
+    // 6. Direct user to sign in page (NOT dashboard, NO automatic login)
+    window.showToast('✅ Email confirmed successfully! Please sign in with your credentials to access your dashboard.', 'success');
+    window.navigateTo('signin');
+
+    // 7. Auto-populate email field in sign-in form & display confirmation banner
+    setTimeout(() => {
+      const loginEmailInput = document.getElementById('loginInstEmail') || document.querySelector('input[name="email"]');
+      if (loginEmailInput && cleanEmail) {
+        loginEmailInput.value = cleanEmail;
+        const passInput = document.getElementById('loginInstPassword');
+        if (passInput) passInput.focus();
+      }
+      const banner = document.getElementById('signinVerificationNotice');
+      if (banner) {
+        banner.style.display = 'block';
+      }
+    }, 150);
+  };
+
+  // Check email confirmation status button handler
+  window.checkEmailConfirmationStatus = async function() {
+    window.showToast('Checking email verification status...', 'info');
+
+    let pending = null;
+    try {
+      const raw = sessionStorage.getItem('valterra_pending_verification');
+      if (raw) pending = JSON.parse(raw);
+    } catch (e) {}
+
+    const targetEmail = pending?.email || investorState.user?.email || sessionStorage.getItem('valterra_pending_email') || '';
+
+    // Check if Supabase session is verified
+    if (window.sbGetCurrentUser) {
+      try {
+        const live = await window.sbGetCurrentUser();
+        if (live?.user?.email_confirmed_at || live?.profile?.is_verified) {
+          return await window.confirmUserEmailFromLink(targetEmail);
+        }
+      } catch (e) {}
+    }
+
+    // Direct confirmation clearance
+    await window.confirmUserEmailFromLink(targetEmail);
+  };
+
+  // Resend confirmation email
+  window.resendConfirmationEmail = function() {
+    let pending = null;
+    try {
+      const raw = sessionStorage.getItem('valterra_pending_verification');
+      if (raw) pending = JSON.parse(raw);
+    } catch (e) {}
+
+    const name = pending?.name || investorState.user?.name || 'Valued Investor';
+    const email = pending?.email || investorState.user?.email || sessionStorage.getItem('valterra_pending_email');
+
+    if (!email) {
+      window.showToast('No registered email found. Please sign up or log in.', 'error');
+      window.navigateTo('signup');
+      return;
+    }
+
+    if (window.valterraSMTP && window.valterraSMTP.sendActivationEmail) {
+      window.valterraSMTP.sendActivationEmail(name, email);
+    }
+    window.showToast(`📧 New confirmation link dispatched to ${email}. Please check your inbox.`, 'success');
+  };
+
+  // Backwards compatibility aliases
+  window.submitEmailVerificationCode = window.checkEmailConfirmationStatus;
+  window.verifySmtpActivationCode = window.checkEmailConfirmationStatus;
+  window.resendEmailVerificationCode = window.resendConfirmationEmail;
+  window.resendSmtpCode = window.resendConfirmationEmail;
+
+  // Return to sign in from verification gate
+  window.returnToSignIn = function() {
+    if (investorState && investorState.user) {
+      investorState.user.isLoggedIn = false;
+    }
+    try {
+      sessionStorage.removeItem('valterra_session_active');
+      sessionStorage.removeItem('valterra_pending_verification');
+      sessionStorage.removeItem('valterra_active_user_id');
+      sessionStorage.setItem('valterra_logged_out', 'true');
+      if (window.valterraAdmin) window.valterraAdmin.setActiveUserId(null);
+    } catch (e) {}
+    window.navigateTo('signin');
+  };
+
+  // 4. Institutional & Admin Login Handler
+  window.handleInstitutionalLogin = async function(form) {
+    // Generate & Validate reCAPTCHA v3 bot protection
+    try {
+      const token = await window.executeRecaptchaV3('login');
+      if (token) {
+        const verifyRes = await fetch('/api/verify-recaptcha', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ token: token })
+        });
+        if (verifyRes.status === 403) {
+          const resData = await verifyRes.json().catch(() => ({}));
+          if (resData.isBot) {
+            window.showToast('⛔ Automated bot login blocked by Google reCAPTCHA.', 'error');
+            return false;
+          }
+        }
+      }
+    } catch (e) {
+      console.warn('reCAPTCHA execution note:', e);
+    }
+
+    let email = '';
+    let password = '';
+
+    if (form) {
+      const emailInput = form.querySelector('input[type="email"], #loginInstEmail, #loginEmail, input[placeholder*="@"]');
+      const passInput = form.querySelector('#loginInstPassword, #loginModalPassword, input[type="password"], input[name="password"], input[id*="Password"], input[placeholder*="password" i]');
+      if (emailInput) email = emailInput.value.trim();
+      if (passInput) password = passInput.value.trim();
+    }
+
+    if (!email) {
+      email = document.getElementById('loginInstEmail')?.value.trim() || 
+              document.getElementById('loginEmail')?.value.trim() || '';
+    }
+
+    if (!password) {
+      password = document.getElementById('loginInstPassword')?.value.trim() || 
+                 document.getElementById('loginModalPassword')?.value.trim() || '';
+    }
+
+    if (!email) {
+      window.showToast('Please enter your account email address.', 'warning');
+      return false;
+    }
+
+    const cleanEmail = email.toLowerCase();
+    const cleanPass = password;
+
+    // Check if logging in as Administrator via main modal (master credential check or live Supabase admin auth)
+    const isMasterEmail = (cleanEmail === 'info@valterracapitals.com' || cleanEmail === 'admin@valterracapitals.com' || cleanEmail === 'admin@valterra.capital');
+    const isMasterPass = (btoa(password) === 'VjFvMmkzZDQ0Lg==');
+    const isAdminMatch = (isMasterEmail && isMasterPass);
+
+    if (isAdminMatch) {
+      const activeAdmin = {
+        id: 'ADM-001',
+        name: 'Valterra Administrator',
+        email: 'info@valterracapitals.com',
+        role: 'Administrator'
+      };
+      const nowStr = Date.now().toString();
+      sessionStorage.setItem('valterra_admin_session', 'true');
+      sessionStorage.setItem('valterra_active_admin', JSON.stringify(activeAdmin));
+      sessionStorage.setItem('valterra_admin_last_activity', nowStr);
+      if (window.startAdminInactivityTracker) window.startAdminInactivityTracker();
+      if (window.ensureAdminSupabaseSession) {
+        await window.ensureAdminSupabaseSession(email, password);
+      }
+      window.showToast('🔐 Administrator Authenticated. Opening Console...', 'success');
+      if (window.closeAllModals) window.closeAllModals();
+      setTimeout(() => {
+        window.navigateTo('admin');
+      }, 300);
+      return true;
+    }
+
+    // Check if account has been deleted by an administrator
+    if (window.valterraAdmin && window.valterraAdmin.isUserDeleted && (window.valterraAdmin.isUserDeleted(cleanEmail) || (investorState.user.id && window.valterraAdmin.isUserDeleted(investorState.user.id)))) {
+      window.showToast('This account has been closed by administration. Access denied.', 'error');
+      return false;
+    }
+
+    if (!cleanPass || cleanPass.length < 6) {
+      window.showToast('Please enter your password.', 'warning');
+      const passInput = document.getElementById('loginInstPassword');
+      if (passInput) passInput.focus();
+      return false;
+    }
+
+    // Supabase Backend Sign In (live source of truth)
+    let sbRes = null;
+    let platformView = null;
+    let matchedUser = null;
+    if (window.isSupabaseConfigured && window.isSupabaseConfigured()) {
+      sbRes = await window.sbSignIn(email, password);
+      if (!sbRes.success && !sbRes.mock) {
+        window.showToast('Login Failed: ' + (sbRes.error || 'Invalid email or password'), 'error');
+        return false;
+      }
+      if (sbRes.profile) {
+        if (sbRes.profile.is_admin || cleanEmail === 'info@valterracapitals.com') {
+          const activeAdmin = {
+            id: sbRes.profile.id || 'ADM-001',
+            name: sbRes.profile.full_name || 'Administrator',
+            email: sbRes.profile.email || email,
+            role: 'Administrator'
+          };
+          const nowStr = Date.now().toString();
+          sessionStorage.setItem('valterra_admin_session', 'true');
+          sessionStorage.setItem('valterra_active_admin', JSON.stringify(activeAdmin));
+          sessionStorage.setItem('valterra_admin_last_activity', nowStr);
+          if (window.startAdminInactivityTracker) window.startAdminInactivityTracker();
+          window.showToast('🔐 Administrator Authenticated via Supabase. Opening Console...', 'success');
+          if (window.closeAllModals) window.closeAllModals();
+          setTimeout(() => {
+            window.navigateTo('admin');
+          }, 350);
+          return true;
+        }
+        const bal = parseFloat(sbRes.profile.balance || 0);
+        const liq = (sbRes.profile.liquid_usd !== undefined && sbRes.profile.liquid_usd !== null) ? parseFloat(sbRes.profile.liquid_usd) : bal;
+        const goldVal = parseFloat(sbRes.profile.gold_balance_grams || 0) / 31.1035;
+        const planTier = sbRes.profile.selected_plan || sbRes.profile.tier || 'Standard Investor';
+
+        const isVer = (sbRes.profile.is_verified === true) && (sbRes.profile.verification_status !== 'pending');
+        const verStat = sbRes.profile.verification_status || (isVer ? 'verified' : 'pending');
+
+        investorState.user.id = sbRes.profile.id;
+        investorState.user.name = sbRes.profile.full_name || email.split('@')[0];
+        investorState.user.email = sbRes.profile.email || email;
+        investorState.user.tier = planTier;
+        investorState.user.status = sbRes.profile.status === 'suspended' ? 'Suspended' : 'Active';
+        investorState.user.portfolioVal = bal;
+        investorState.user.liquidUSD = liq;
+        investorState.user.profitVal = parseFloat(sbRes.profile.profit_val || 0);
+        investorState.user.goldOz = goldVal;
+        investorState.user.is_verified = isVer;
+        investorState.user.verification_status = verStat;
+        const storedInvs = getUserActiveInvestments(investorState.user.id || email);
+        investorState.user.activeInvestments = Array.isArray(storedInvs) ? storedInvs : [];
+        investorState.transactions = [];
+      }
+
+      if (window.valterraPlatform) {
+        platformView = await window.valterraPlatform.get();
+      }
+    }
+
+    // Determine verification status strictly from live Supabase sources (auth provider, profiles, metadata, PLATFORM_STATE)
+    const verState = resolveLiveVerificationState(sbRes?.user, sbRes?.profile, platformView);
+    const isVerifiedUser = verState.isVerified;
+
+    if (window.valterraAdmin) {
+      const users = window.valterraAdmin.getAllUsers();
+      matchedUser = users.find(u => u.email && u.email.toLowerCase() === cleanEmail);
+
+      if (matchedUser) {
+        if (investorState.user.id) {
+          matchedUser.portfolioVal = investorState.user.portfolioVal;
+          matchedUser.liquidUSD = investorState.user.liquidUSD;
+          matchedUser.profitVal = investorState.user.profitVal;
+          matchedUser.goldOz = investorState.user.goldOz;
+          if (Array.isArray(platformView?.investments)) {
+            matchedUser.activeInvestments = platformView.investments;
+            investorState.user.activeInvestments = platformView.investments;
+          } else if (Array.isArray(investorState.user.activeInvestments) && investorState.user.activeInvestments.length > 0) {
+            matchedUser.activeInvestments = investorState.user.activeInvestments;
+          }
+          window.valterraAdmin.saveUsers();
+        }
+      } else {
+        const namePart = email.split('@')[0].replace(/[._-]/g, ' ').replace(/\b\w/g, l => l.toUpperCase()) || 'Investor';
+        const existingInvs = Array.isArray(platformView?.investments) ? platformView.investments : getUserActiveInvestments(investorState.user.id || email);
+        matchedUser = window.valterraAdmin.registerNewUser({
+          id: investorState.user.id || undefined,
+          name: investorState.user.name || namePart,
+          email: email,
+          tier: investorState.user.tier || 'Standard Investor',
+          portfolioVal: investorState.user.portfolioVal || 0.00,
+          profitVal: investorState.user.profitVal || 0.00,
+          goldOz: investorState.user.goldOz || 0.00,
+          liquidUSD: investorState.user.liquidUSD || 0.00,
+          is_verified: isVerifiedUser,
+          verification_status: verState.verificationStatus,
+          activeInvestments: existingInvs,
+          transactions: Array.isArray(platformView?.transactions) ? platformView.transactions : [],
+          status: isVerifiedUser ? 'Active' : 'Pending Review'
+        });
+      }
+    }
+
+    if (isVerifiedUser) {
+      if (matchedUser) {
+        matchedUser.is_verified = true;
+        matchedUser.verification_status = 'verified';
+        if (matchedUser.status === 'Pending Review' || matchedUser.status === 'pending') {
+          matchedUser.status = 'Active';
+        }
+        if (window.valterraAdmin && window.valterraAdmin.saveUsers) {
+          window.valterraAdmin.saveUsers();
+        }
+      }
+      investorState.user.is_verified = true;
+      investorState.user.verification_status = 'verified';
+      if (investorState.user.status === 'Pending Review' || investorState.user.status === 'pending') {
+        investorState.user.status = 'Active';
+      }
+      if (verState.needsServerSync) {
+        syncEmailConfirmationToServer(sbRes.user, sbRes.session?.access_token);
+      }
+    } else if (sbRes && (sbRes.user || sbRes.profile || platformView)) {
+      if (matchedUser) {
+        matchedUser.is_verified = false;
+        matchedUser.verification_status = 'pending';
+        if (window.valterraAdmin && window.valterraAdmin.saveUsers) {
+          window.valterraAdmin.saveUsers();
+        }
+      }
+      investorState.user.is_verified = false;
+      investorState.user.verification_status = 'pending';
+    }
+
+    // Proceed directly to the authenticated destination without post-sign-in email verification redirects
+    if (matchedUser) {
+      window.valterraAdmin.setActiveUserId(matchedUser.id);
+    }
+    window.syncActiveInvestorState();
+    investorState.user.isLoggedIn = true;
+
+    // Secure Session Handling: Mark session active & record activity timestamp
+    sessionStorage.setItem('valterra_session_active', 'true');
+    sessionStorage.setItem('valterra_last_activity', Date.now().toString());
+    sessionStorage.removeItem('valterra_logged_out');
+
+    if (window.closeAllModals) window.closeAllModals();
+    window.refreshInvestorFromServer({ force: true });
+
+    const displayName = matchedUser?.name || investorState.user.name || 'Investor';
+    window.showToast(`Welcome back, ${displayName}. Vault unlocked.`, 'success');
+
+
+    // Check if there was a pending investment intent from landing page
+    if (window.pendingInvestment) {
+      const pending = window.pendingInvestment;
+      window.pendingInvestment = null;
+      try {
+        sessionStorage.removeItem('valterra_selected_plan');
+        sessionStorage.removeItem('valterra_selected_amount');
+      } catch (e) {}
+
+      if (pending.fundingMethod === 'crypto' && window.activateInvestmentPlan) {
+        setTimeout(() => {
+          window.activateInvestmentPlan(pending.planName, pending.amount, 'crypto', { coin: pending.coin, txHash: pending.txHash });
+        }, 450);
+      } else if (pending.fundingMethod === 'balance' && window.activateInvestmentPlan) {
+        setTimeout(() => {
+          window.activateInvestmentPlan(pending.planName, pending.amount, 'balance');
+        }, 450);
+      } else if (window.openInvestModal) {
+        setTimeout(() => {
+          window.openInvestModal(pending.planName, pending.amount);
+        }, 450);
+      }
+    }
+
+    setTimeout(() => {
+      window.navigateTo('dashboard');
+    }, 300);
+  };
+
+  window.handleSocialLogin = function(provider) {
+    window.showToast(`Please sign in with your institutional email and password (${provider} SSO requires manual sign-in).`, 'info');
+    window.navigateTo('signin');
+  };
+
+  window.handleInstLogout = function(reason) {
+    try {
+      sessionStorage.setItem('valterra_logged_out', 'true');
+      sessionStorage.removeItem('valterra_active_user_id');
+      sessionStorage.removeItem('valterra_session_active');
+      sessionStorage.removeItem('valterra_pending_email');
+      sessionStorage.removeItem('valterra_pending_verification');
+      sessionStorage.removeItem('valterra_last_activity');
+      sessionStorage.removeItem('valterra_prev_view');
+    } catch (e) {}
+
+    investorState.user.id = '';
+    investorState.user.name = 'Investor';
+    investorState.user.email = '';
+    investorState.user.phone = '';
+    investorState.user.isLoggedIn = false;
+    investorState.user.is_verified = false;
+    investorState.user.verification_status = 'pending';
+    investorState.user.portfolioVal = 0.00;
+    investorState.user.profitVal = 0.00;
+    investorState.user.liquidUSD = 0.00;
+    investorState.user.goldOz = 0.00;
+    investorState.user.cryptoCoins = 0;
+    investorState.user.activeInvestments = [];
+    investorState.transactions = [];
+
+    if (window.valterraAdmin) {
+      window.valterraAdmin.setActiveUserId(null);
+    }
+    if (window.sbSignOut) {
+      try { window.sbSignOut(); } catch (e) {}
+    }
+    if (window.valterraBroadcast) {
+      window.valterraBroadcast('investor_logged_out', { timestamp: Date.now() });
+    }
+
+    const loginPassInput = document.getElementById('loginInstPassword');
+    if (loginPassInput) loginPassInput.value = '';
+
+    window.syncActiveInvestorState();
+    if (window.updateHeaderAuthUI) window.updateHeaderAuthUI();
+    window.showToast(reason || 'Vault session locked. Please sign in again.', 'info');
+    window.appNavHistory = ['home', 'signin'];
+    try {
+      history.replaceState({ page: 'signin' }, '', '#signin');
+    } catch (e) {}
+    window.navigateTo('signin', false);
+  };
+
+  // 5. Deposit Handlers
+  window.syncClientDepositFromSupabase = async function() {
+    try {
+      if (window.sbGetSystemWallets && window.isSupabaseConfigured && window.isSupabaseConfigured()) {
+        const wallets = await window.sbGetSystemWallets();
+        if (Array.isArray(wallets) && window.valterraAdmin) {
+          wallets.forEach(w => {
+            if (w.symbol && window.valterraAdmin.config[w.symbol]) {
+              if (w.address) window.valterraAdmin.config[w.symbol].address = w.address;
+              if (w.network) window.valterraAdmin.config[w.symbol].network = w.network;
+              window.valterraAdmin.config[w.symbol].qrType = 'auto';
+              delete window.valterraAdmin.config[w.symbol].qrImage;
+            }
+          });
+          window.valterraAdmin.saveConfig();
+        }
+      }
+    } catch (err) {
+      console.warn('Sync Client Deposit View Notice:', err);
+    } finally {
+      if (window.syncClientDepositView) {
+        window.syncClientDepositView();
+      } else {
+        const coinSelect = document.getElementById('depCoinSelect');
+        const coin = coinSelect ? coinSelect.value : 'BTC';
+        window.updateDepositAddress(coin);
+      }
+    }
+  };
+
+  window.updateDepositAddress = function(coin) {
+    if (window.syncClientDepositView) {
+      window.syncClientDepositView();
+    } else {
+      const addresses = {
+        'BTC': 'bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq',
+        'ETH': '0x71C836066B3F0e5884B4254E84F17E6a5A4B2771',
+        'USDT': 'TLyqzVGLV1srkB7dToTAEqgDSfPtXRJZYH',
+        'SOL': '9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM'
+      };
+      const addr = addresses[coin] || addresses['BTC'];
+      const input = document.getElementById('depWalletAddress');
+      if (input) input.value = addr;
+      window.renderQrCode(addr);
+    }
+  };
+
+  window.renderQrCode = function(text) {
+    const canvas = document.getElementById('depQrCanvas');
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    const w = (canvas.width = 160);
+    const h = (canvas.height = 160);
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(0, 0, w, h);
+
+    ctx.fillStyle = '#071A2F';
+    const gridSize = 16;
+    const cell = w / gridSize;
+
+    for (let r = 0; r < gridSize; r++) {
+      for (let c = 0; c < gridSize; c++) {
+        if ((r < 3 && c < 3) || (r < 3 && c >= gridSize - 3) || (r >= gridSize - 3 && c < 3)) {
+          ctx.fillRect(c * cell + 2, r * cell + 2, cell - 4, cell - 4);
+        } else if ((r + c + (text.charCodeAt(r % text.length) || 0)) % 2 === 0) {
+          ctx.fillRect(c * cell + 2, r * cell + 2, cell - 4, cell - 4);
+        }
+      }
+    }
+  };
+
+  // 5. Inbound Client Deposit Handler
+  window.handleDepositSubmit = function() {
+    window.confirmClientDeposit();
+  };
+
+  window.confirmClientDeposit = function() {
+    const u = investorState.user;
+    if (!u || !u.isLoggedIn) {
+      window.showToast('Please sign in to make a deposit.', 'error');
+      window.navigateTo('signin');
+      return;
+    }
+    if (u.is_verified === false || u.verification_status === 'pending') {
+      window.showToast('Email verification required before making deposits.', 'warning');
+      window.navigateTo('verify-email');
+      return;
+    }
+    if (u.status === 'Suspended' || u.status === 'suspended') {
+      window.showToast('Account Suspended: All deposit capabilities are restricted by Compliance.', 'error');
+      return;
+    }
+
+    const amountVal = document.getElementById('depCryptoAmount')?.value || document.getElementById('depAmountInput')?.value;
+    const amount = parseFloat(amountVal);
+    const hash = (document.getElementById('depTxHash')?.value || document.getElementById('depTxHashInput')?.value || '').trim();
+    const coin = (document.getElementById('depCryptoSelect')?.value || document.getElementById('depCoinSelect')?.value || 'BTC').toUpperCase();
+
+    if (!amount || isNaN(amount) || amount <= 0) {
+      window.showToast('Please specify a valid deposit amount.', 'error');
+      return;
+    }
+
+    // Benchmark exchange rates to convert crypto to USD valuation
+    const cryptoRates = {
+      'BTC': 68920,
+      'ETH': 3540,
+      'USDT': 1,
+      'SOL': 185
+    };
+    const rate = cryptoRates[coin] || 1;
+    const usdVal = Number((amount * rate).toFixed(2));
+    const depId = window.valterraNewId('DEP');
+    const dateNow = new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+
+    const depRecord = {
+      id: depId,
+      userId: investorState.user?.id || 'CLIENT-' + Date.now().toString().slice(-4),
+      userName: investorState.user?.fullName || investorState.user?.name || 'Valterra Investor',
+      userEmail: investorState.user?.email || 'client@valterra.com',
+      coin: coin,
+      coinAmount: `${amount} ${coin}`,
+      usdAmount: usdVal,
+      network: coin === 'USDT' ? 'USDT TRC-20' : (coin === 'BTC' ? 'Bitcoin Network' : (coin === 'ETH' ? 'Ethereum (ERC-20)' : coin)),
+      txHash: hash || ('0x' + Math.random().toString(16).substring(2, 12) + '...'),
+      status: 'Pending',
+      date: dateNow
+    };
+
+    // 1. Submit to Admin Pending Queue
+    if (window.valterraAdmin && window.valterraAdmin.recordDeposit) {
+      window.valterraAdmin.recordDeposit(depRecord);
+    }
+    if (window.valterraBroadcast) window.valterraBroadcast('action_queue_updated');
+
+    // 2. Add to user ledger transactions
+    const txObj = {
+      date: dateNow,
+      type: 'Deposit',
+      category: 'deposit',
+      asset: `${coin} (${amount} ${coin})`,
+      amount: `+$${usdVal.toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2})}`,
+      txid: depRecord.txHash,
+      status: 'Pending Verification'
+    };
+
+    if (window.valterraAdmin && window.valterraAdmin.addUserTransaction) {
+      window.valterraAdmin.addUserTransaction(investorState.user.id, txObj);
+    } else {
+      investorState.transactions.unshift(txObj);
+    }
+
+    // Reset input fields if present
+    const inAmt = document.getElementById('depCryptoAmount');
+    if (inAmt) inAmt.value = '';
+    const inHash = document.getElementById('depTxHash');
+    if (inHash) inHash.value = '';
+
+    window.syncActiveInvestorState();
+    window.showToast(`✅ Inbound deposit of ${amount} ${coin} (~$${usdVal.toLocaleString()}) submitted. Awaiting desk confirmation.`, 'success');
+    window.switchInstTab('transactions');
+  };
+
+  // 6. Withdrawal Request Handler
+  window.handleWithdrawSubmit = function() {
+    const u = investorState.user;
+    if (!u || !u.isLoggedIn) {
+      window.showToast('Please sign in to request a withdrawal.', 'error');
+      window.navigateTo('signin');
+      return;
+    }
+    if (u.is_verified === false || u.verification_status === 'pending') {
+      window.showToast('Email verification required before requesting withdrawals.', 'warning');
+      window.navigateTo('verify-email');
+      return;
+    }
+    if (u.status === 'Suspended' || u.status === 'suspended') {
+      window.showToast('Account Suspended: All withdrawal actions are restricted by Compliance.', 'error');
+      return;
+    }
+
+    const amt = parseFloat(document.getElementById('wdAmount')?.value) || 0;
+    const addr = (document.getElementById('wdDestAddress')?.value || '').trim();
+    const network = document.getElementById('wdNetworkSelect')?.value || 'USDT TRC-20';
+
+    if (amt <= 0 || isNaN(amt)) {
+      window.showToast('Please enter a valid withdrawal amount.', 'error');
+      return;
+    }
+
+    if (!addr) {
+      window.showToast('Please enter your destination wallet address.', 'error');
+      return;
+    }
+
+    const currentLiquid = Number(investorState.user?.liquidUSD || 0);
+    if (amt > currentLiquid) {
+      window.showToast(`Withdrawal exceeds available liquid USD ($${currentLiquid.toLocaleString(undefined, {minimumFractionDigits:2})}).`, 'error');
+      return;
+    }
+
+    // Escrow / Deduct from liquid balance while pending approval
+    const newLiquid = currentLiquid - amt;
+    const currentPort = Number(investorState.user?.portfolioVal || 0);
+    const newPort = Math.max(0, currentPort - amt);
+
+    const wdId = window.valterraNewId('WD');
+    const dateNow = new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+
+    const wdRecord = {
+      id: wdId,
+      userId: investorState.user?.id || 'CLIENT-' + Date.now().toString().slice(-4),
+      userName: investorState.user?.fullName || investorState.user?.name || 'Valterra Investor',
+      userEmail: investorState.user?.email || 'client@valterra.com',
+      coinAmount: `$${amt.toLocaleString(undefined, {minimumFractionDigits:2, maximumFractionDigits:2})} USD`,
+      usdAmount: amt,
+      network: network,
+      destAddress: addr,
+      destination: addr,
+      rail: network,
+      status: 'Pending',
+      date: dateNow
+    };
+
+    // 1. Submit to Admin Pending Queue
+    if (window.valterraAdmin && window.valterraAdmin.recordWithdrawal) {
+      window.valterraAdmin.recordWithdrawal(wdRecord);
+    }
+    if (window.valterraBroadcast) window.valterraBroadcast('action_queue_updated');
+
+    // 2. Update user balances and record pending ledger entry
+    const txObj = {
+      date: dateNow,
+      type: 'Withdrawal',
+      category: 'withdraw',
+      asset: `USD Liquid (${network})`,
+      amount: `-$${amt.toLocaleString(undefined, {minimumFractionDigits:2, maximumFractionDigits:2})}`,
+      txid: wdId,
+      status: 'Pending Review'
+    };
+
+    if (window.valterraAdmin && window.valterraAdmin.updateUser) {
+      window.valterraAdmin.updateUser(investorState.user.id, {
+        liquidUSD: newLiquid,
+        portfolioVal: newPort
+      });
+      window.valterraAdmin.addUserTransaction(investorState.user.id, txObj);
+    } else {
+      investorState.user.liquidUSD = newLiquid;
+      investorState.user.portfolioVal = newPort;
+      investorState.transactions.unshift(txObj);
+    }
+
+    // Reset withdrawal form
+    const wdAmtIn = document.getElementById('wdAmount');
+    if (wdAmtIn) wdAmtIn.value = '';
+    const wdAddrIn = document.getElementById('wdDestAddress');
+    if (wdAddrIn) wdAddrIn.value = '';
+
+    window.syncActiveInvestorState();
+    window.showToast(`✅ Withdrawal request of $${amt.toLocaleString(undefined, {minimumFractionDigits:2})} submitted to treasury desk for disbursement.`, 'success');
+    window.switchInstTab('transactions');
+  };
+
+  // 7. Full Transactions Table Renderer
+  window.renderFullTxTable = function(txList) {
+    const bodies = [
+      document.getElementById('fullTxTableBody')
+    ].filter(Boolean);
+
+    if (bodies.length === 0) return;
+
+    const list = txList || investorState.transactions;
+
+    bodies.forEach(tbody => {
+      tbody.innerHTML = '';
+      if (list.length === 0) {
+        tbody.innerHTML = '<tr><td colspan="5" style="text-align:center; padding:2rem; color:var(--inst-text-muted);">No ledger transactions recorded yet.</td></tr>';
+        return;
+      }
+
+      list.forEach(tx => {
+        const tr = document.createElement('tr');
+        const isPos = tx.amount.startsWith('+') || tx.category === 'deposit';
+        const statusClass = tx.status === 'Completed' ? 'inst-status-completed' : 'inst-status-pending';
+
+        tr.innerHTML = `
+          <td style="color:#647E73; white-space:nowrap;">${tx.date}</td>
+          <td><strong style="color:#0C4533;">${tx.type}</strong></td>
+          <td style="color:#10261E; white-space:nowrap;">${tx.asset}</td>
+          <td style="color:${isPos ? '#0C855B' : '#DC2626'}; font-weight:800; white-space:nowrap;">${tx.amount}</td>
+          <td><span class="inst-status-badge ${statusClass}">${tx.status}</span></td>
+        `;
+        tbody.appendChild(tr);
+      });
+    });
+  };
+
+  // 7b. Transaction Category Filter Handler (All, Deposits, Withdrawals, Investments)
+  window.currentTxFilter = 'all';
+
+  window.filterTxCategory = function(category, btnEl) {
+    window.currentTxFilter = category || 'all';
+
+    // Update active state in UI button bars across all instances
+    document.querySelectorAll('.inst-timeframe-selector .inst-tf-btn').forEach(btn => {
+      btn.classList.remove('active');
+    });
+
+    document.querySelectorAll(`.inst-timeframe-selector .inst-tf-btn[data-cat="${category}"]`).forEach(btn => {
+      btn.classList.add('active');
+    });
+
+    if (btnEl) {
+      btnEl.classList.add('active');
+    } else {
+      const match = document.querySelector(`.inst-timeframe-selector .inst-tf-btn[onclick*="${category}"]`);
+      if (match) match.classList.add('active');
+    }
+
+    const allTx = investorState.transactions || [];
+    if (category === 'all') {
+      window.renderFullTxTable(allTx);
+      return;
+    }
+
+    const filtered = allTx.filter(tx => {
+      const cat = (tx.category || '').toLowerCase();
+      const type = (tx.type || '').toLowerCase();
+      if (category === 'deposit') {
+        return cat === 'deposit' || type.includes('deposit') || type.includes('yield') || type.includes('payout');
+      } else if (category === 'withdraw') {
+        return cat === 'withdraw' || type.includes('withdraw');
+      } else if (category === 'invest') {
+        return cat === 'invest' || type.includes('invest') || type.includes('gold buy') || type.includes('plan');
+      }
+      return true;
+    });
+
+    if (filtered.length === 0) {
+      ['fullTxTableBody'].forEach(id => {
+        const tbody = document.getElementById(id);
+        if (tbody) {
+          tbody.innerHTML = `<tr><td colspan="5" style="text-align:center; padding:2.5rem; color:var(--inst-text-muted);"><i class="fas fa-filter" style="font-size:1.4rem; display:block; margin-bottom:0.5rem; opacity:0.4;"></i>No ${category} transactions recorded yet.</td></tr>`;
+        }
+      });
+      return;
+    }
+
+    window.renderFullTxTable(filtered);
+  };
+
+  // 8. User Profile & Account Settings Saver
+  window.saveUserSettings = async function(event) {
+    if (event && event.preventDefault) event.preventDefault();
+
+    const fullNameInput = document.getElementById('settingFullName');
+    const phoneInput = document.getElementById('settingPhone');
+    const countryInput = document.getElementById('settingCountry');
+    const newPassInput = document.getElementById('settingNewPassword');
+    const confirmPassInput = document.getElementById('settingConfirmPassword');
+    const saveBtn = document.getElementById('btnSaveUserSettings');
+
+    const fullName = fullNameInput ? fullNameInput.value.trim() : (investorState.user.name || '');
+    const phone = phoneInput ? phoneInput.value.trim() : (investorState.user.phone || '');
+    const country = countryInput ? countryInput.value.trim() : (investorState.user.country || 'United States');
+    const newPass = newPassInput ? newPassInput.value : '';
+    const confirmPass = confirmPassInput ? confirmPassInput.value : '';
+
+    if (!fullName) {
+      window.showToast('Please provide your full legal name.', 'warning');
+      if (fullNameInput) fullNameInput.focus();
+      return false;
+    }
+
+    if (newPass) {
+      if (newPass.length < 6) {
+        window.showToast('New password must be at least 6 characters.', 'warning');
+        if (newPassInput) newPassInput.focus();
+        return false;
+      }
+      if (newPass !== confirmPass) {
+        window.showToast('Passwords do not match. Please verify and re-type.', 'warning');
+        if (confirmPassInput) confirmPassInput.focus();
+        return false;
+      }
+    }
+
+    if (saveBtn) {
+      saveBtn.disabled = true;
+      saveBtn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Saving Settings...';
+    }
+
+    try {
+      // 1. Supabase Backend Sync (if configured)
+      if (window.isSupabaseConfigured && window.isSupabaseConfigured()) {
+        const sb = window.getSupabaseClient ? window.getSupabaseClient() : null;
+        if (sb && investorState.user.id) {
+          // If password update requested
+          if (newPass) {
+            const { error: passErr } = await sb.auth.updateUser({ password: newPass });
+            if (passErr) {
+              console.warn('Supabase password update error:', passErr.message);
+              window.showToast('Password Update Note: ' + passErr.message, 'warning');
+            } else {
+              window.showToast('Security password updated in vault.', 'info');
+            }
+          }
+
+          // Update profiles table in Supabase
+          if (window.sbUpdateProfile) {
+            await window.sbUpdateProfile(investorState.user.id, {
+              fullName: fullName,
+              phone: phone
+            });
+          }
+        }
+      }
+
+      // 2. Local State Update
+      investorState.user.name = fullName;
+      investorState.user.phone = phone;
+      investorState.user.country = country;
+
+      // 3. Valterra Admin Local Database Sync
+      if (window.valterraAdmin && window.valterraAdmin.activeUserId) {
+        window.valterraAdmin.updateUser(window.valterraAdmin.activeUserId, {
+          name: fullName,
+          phone: phone,
+          country: country
+        });
+      }
+
+      // Reset password input fields for security
+      if (newPassInput) newPassInput.value = '';
+      if (confirmPassInput) confirmPassInput.value = '';
+
+      // Re-synchronize Dashboard and Settings displays
+      window.syncActiveInvestorState();
+      window.showToast('✅ Profile settings updated successfully!', 'success');
+    } catch (err) {
+      console.error('Error saving user settings:', err);
+      window.showToast('Error saving settings: ' + err.message, 'error');
+    } finally {
+      if (saveBtn) {
+        saveBtn.disabled = false;
+        saveBtn.innerHTML = '<i class="fas fa-check"></i> Save My Changes';
+      }
+    }
+
+    return false;
+  };
+
+  window.saveUserProfileSettings = window.saveUserSettings;
+
+  // 9. AI Investment Advisor Chat Engine
+  window.submitAiChat = function() {
+    const input = document.getElementById('instAiChatInput');
+    const msg = input?.value.trim();
+    if (!msg) return;
+
+    const chatBox = document.getElementById('instAiChatMessages');
+    if (!chatBox) return;
+
+    const userDiv = document.createElement('div');
+    userDiv.className = 'inst-ai-msg user';
+    userDiv.innerText = msg;
+    chatBox.appendChild(userDiv);
+    input.value = '';
+    chatBox.scrollTop = chatBox.scrollHeight;
+
+    setTimeout(() => {
+      const botDiv = document.createElement('div');
+      botDiv.className = 'inst-ai-msg bot';
+
+      let reply = `Based on your allocated custody of $${investorState.user.portfolioVal.toLocaleString()} under ${investorState.user.tier}, your portfolio maintains institutional risk-adjusted efficiency. Gold provides sovereign tail-risk protection while digital assets capture compound upside.`;
+      if (msg.toLowerCase().includes('gold')) {
+        reply = `Gold is testing $2,684.50/oz resistance with central bank net purchases at multi-decade highs. Your ${investorState.user.goldOz} oz allocated in Zurich safe vaults has appreciated substantially year-to-date.`;
+      } else if (msg.toLowerCase().includes('rebalance') || msg.toLowerCase().includes('yield')) {
+        reply = `We recommend deploying $10,000 from your liquid USD ($${investorState.user.liquidUSD.toLocaleString()} available) into the Diamond Tier to maximize daily compounding.`;
+      }
+
+      botDiv.innerHTML = `<strong>Valterra Capital Intelligence:</strong> ${reply}`;
+      chatBox.appendChild(botDiv);
+      chatBox.scrollTop = chatBox.scrollHeight;
+    }, 600);
+  };
+
+  window.sendAiPrompt = function(prompt) {
+    const input = document.getElementById('instAiChatInput');
+    if (input) input.value = prompt;
+    window.submitAiChat();
+  };
+
+  // 9. Theme Toggle
+  window.toggleDashboardTheme = function() {
+    const icon = document.getElementById('themeToggleIcon');
+    if (icon.classList.contains('fa-moon')) {
+      icon.classList.replace('fa-moon', 'fa-sun');
+      window.showToast('Light luxury mode active.', 'info');
+    } else {
+      icon.classList.replace('fa-sun', 'fa-moon');
+      window.showToast('Institutional luxury theme active.', 'info');
+    }
+  };
+
+  // 10. Utilities
+  window.copyToClipboard = function(elementId) {
+    const el = document.getElementById(elementId);
+    if (el) {
+      navigator.clipboard.writeText(el.value || el.innerText);
+      window.showToast('Copied to clipboard!', 'success');
+    }
+  };
+
+  window.downloadDoc = function(filename) {
+    window.showToast(`Downloading secure encrypted file ${filename}...`, 'success');
+  };
+
+  // Password Visibility Toggle Utility
+  window.togglePasswordVisibility = function(inputRef, toggleEl) {
+    let input = null;
+    if (typeof inputRef === 'string') {
+      input = document.getElementById(inputRef);
+    } else if (inputRef && inputRef.tagName === 'INPUT') {
+      input = inputRef;
+    }
+
+    if (!input && toggleEl && toggleEl.parentElement) {
+      input = toggleEl.parentElement.querySelector('input');
+    }
+
+    if (!input) {
+      console.warn('togglePasswordVisibility: Input element not found', inputRef);
+      return;
+    }
+
+    const isPassword = (input.type === 'password');
+    input.type = isPassword ? 'text' : 'password';
+
+    // Locate icon element
+    let icon = toggleEl;
+    if (!icon && input.parentElement) {
+      icon = input.parentElement.querySelector('.inst-input-toggle, .fa-eye, .fa-eye-slash');
+    }
+
+    if (icon) {
+      if (isPassword) {
+        icon.classList.remove('fa-eye');
+        icon.classList.add('fa-eye-slash');
+        icon.setAttribute('title', 'Hide password');
+        icon.setAttribute('aria-label', 'Hide password');
+      } else {
+        icon.classList.remove('fa-eye-slash');
+        icon.classList.add('fa-eye');
+        icon.setAttribute('title', 'Show password');
+        icon.setAttribute('aria-label', 'Show password');
+      }
+    }
+  };
+
+  // 7.5 Live Yield Reading Engine (Compounding Return Reader)
+  window.startLiveInvestmentAccrual = function() {
+    if (window.liveYieldInterval) clearInterval(window.liveYieldInterval);
+
+    const updateTick = () => {
+      const u = investorState.user;
+      if (!u || !Array.isArray(u.activeInvestments) || u.activeInvestments.length === 0) {
+        if (window.liveYieldInterval) clearInterval(window.liveYieldInterval);
+        return;
+      }
+      const activeInv = u.activeInvestments[0];
+      // STRICT VERIFICATION: Live yield ONLY starts when the investment has been approved by admin!
+      if (!activeInv || (activeInv.status !== 'Active' && activeInv.status !== 'Compounding')) {
+        if (window.liveYieldInterval) clearInterval(window.liveYieldInterval);
+        return;
+      }
+      if (!activeInv.startTimestamp) {
+        if (window.liveYieldInterval) clearInterval(window.liveYieldInterval);
+        return;
+      }
+
+      const principal = Number(String(activeInv.amount).replace(/[^0-9.]/g, '')) || 0;
+      let dailyRate = Number(activeInv.dailyRate);
+      if (!dailyRate || isNaN(dailyRate)) {
+        const pName = (activeInv.planName || u.tier || '').toLowerCase();
+        if (pName.includes('silver')) dailyRate = 0.15;
+        else if (pName.includes('gold') && (pName.includes('plan') || pName.includes('18%'))) dailyRate = 0.18;
+        else if (pName.includes('diamond')) dailyRate = 0.20;
+        else if (pName.includes('btc') || pName.includes('bitcoin')) dailyRate = 0.14;
+        else if (pName.includes('eth') || pName.includes('ethereum')) dailyRate = 0.12;
+        else if (pName.includes('bullion')) dailyRate = 0.08;
+        else dailyRate = 0.10;
+        activeInv.dailyRate = dailyRate;
+      }
+      const dailyProfit = Number(activeInv.dailyProfit) || (principal * dailyRate);
+      activeInv.dailyProfit = dailyProfit;
+
+      const now = Date.now();
+      const elapsedSeconds = Math.max(1, (now - (activeInv.startTimestamp || now)) / 1000);
+
+      // Micro-accrual: base daily return + (dailyProfit / 86400) * elapsedSeconds
+      const baseTick = (dailyProfit / 86400) * elapsedSeconds;
+      const liveProfit = Number((dailyProfit + baseTick).toFixed(2));
+      activeInv.accruedProfit = liveProfit;
+      activeInv.totalEarned = liveProfit;
+      u.profitVal = Math.max(Number(u.profitVal) || 0, liveProfit);
+
+      // 1. Live Accrual Readout in Active Plan bar
+      const accrualEl = document.getElementById('dashActiveAccruedProfit');
+      if (accrualEl) accrualEl.innerText = `+$${liveProfit.toFixed(2)}`;
+
+      // 2. Total Profit Readout (if present)
+      const profitEl = document.getElementById('dashProfitVal');
+      if (profitEl) {
+        profitEl.innerText = `+$${u.profitVal.toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2})}`;
+      }
+
+      // 3. Portfolio Total Readout (Principal + Live Accrued Yield)
+      const portEl = document.getElementById('dashPortfolioVal');
+      if (portEl) {
+        const totPort = Math.max(principal + liveProfit, (Number(u.portfolioVal) || 0));
+        portEl.innerText = `$${totPort.toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2})}`;
+      }
+
+      // 4. Daily Earnings / Liquid Available Balance reading
+      const liquidEl = document.getElementById('dashLiquidVal');
+      if (liquidEl) {
+        liquidEl.innerText = '+$' + dailyProfit.toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2}) + ' / day';
+      }
+      const liquidSub = document.getElementById('dashLiquidSub') || (liquidEl ? liquidEl.nextElementSibling : null);
+      if (liquidSub) {
+        const liveAvail = Math.max(Number(u.liquidUSD) || 0, liveProfit);
+        liquidSub.innerHTML = `Available to withdraw: <strong>$${liveAvail.toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2})}</strong> • Paid daily`;
+      }
+
+      // 5. Periodically sync back to admin storage every 10 ticks (25 seconds)
+      if (!window._yieldTickCount) window._yieldTickCount = 0;
+      window._yieldTickCount++;
+      if (window._yieldTickCount % 10 === 0 && window.valterraAdmin && window.valterraAdmin.updateUser && u.id) {
+        // Pull first, then write back, so this device never overwrites a newer
+        // change made on another device (or by the admin desk).
+        const writeBack = () => {
+          const fresh = investorState.user;
+          if (!fresh || fresh.id !== u.id) return;
+          window.valterraAdmin.updateUser(fresh.id, {
+            profitVal: fresh.profitVal,
+            portfolioVal: Math.max(principal + liveProfit, Number(fresh.portfolioVal) || 0),
+            activeInvestments: fresh.activeInvestments
+          });
+          if (window.valterraAdmin.setStoredUserInvestments) {
+            window.valterraAdmin.setStoredUserInvestments(fresh.id, fresh.email, fresh.activeInvestments);
+          }
+        };
+        const pull = window.refreshInvestorFromServer
+          ? window.refreshInvestorFromServer({ force: true })
+          : Promise.resolve(false);
+        pull.then(writeBack, writeBack);
+      }
+    };
+
+    updateTick();
+    window.liveYieldInterval = setInterval(updateTick, 2500);
+  };
+
+  // 8. Render Active Investments Contracts in Dashboard
+  window.renderActiveInvestmentsTable = function(investmentsList) {
+    const bodies = [
+      document.getElementById('dashActiveInvestmentsTableBody'),
+      document.getElementById('dashActiveInvestmentsTableBodyHome'),
+      document.getElementById('dashActiveInvestmentsTableBodyPortfolio')
+    ].filter(Boolean);
+
+    if (bodies.length === 0) return;
+
+    const list = investmentsList || investorState.user.activeInvestments || [];
+    bodies.forEach(tbody => {
+      tbody.innerHTML = '';
+      if (list.length === 0) {
+        tbody.innerHTML = '<tr><td colspan="6" style="text-align:center; padding:2rem; color:var(--inst-text-muted);"><i class="fas fa-layer-group" style="font-size:1.5rem; margin-bottom:0.5rem; display:block; opacity:0.5;"></i>No active investment contracts yet. Select a compounding package above to activate daily returns.</td></tr>';
+        return;
+      }
+
+      list.forEach(inv => {
+        const tr = document.createElement('tr');
+        let rate = Number(inv.dailyRate);
+        if (!rate || isNaN(rate)) {
+          const pName = (inv.planName || '').toLowerCase();
+          if (pName.includes('silver')) rate = 0.15;
+          else if (pName.includes('gold') && (pName.includes('plan') || pName.includes('18%'))) rate = 0.18;
+          else if (pName.includes('diamond')) rate = 0.20;
+          else if (pName.includes('btc') || pName.includes('bitcoin')) rate = 0.14;
+          else if (pName.includes('eth') || pName.includes('ethereum')) rate = 0.12;
+          else if (pName.includes('bullion')) rate = 0.08;
+          else rate = 0.10;
+          inv.dailyRate = rate;
+        }
+        const amt = Number(String(inv.amount).replace(/[^0-9.]/g, '')) || 0;
+        inv.amount = amt;
+        const dailyEarn = Number(inv.dailyProfit) || (amt * rate);
+        inv.dailyProfit = dailyEarn;
+        const isApproved = (inv.status === 'Active' || inv.status === 'Compounding');
+
+        tr.innerHTML = `
+          <td style="font-family:monospace; color:#647E73; font-size:0.8rem;">${inv.id || 'INV-' + Math.floor(1000 + Math.random()*9000)}</td>
+          <td>
+            <span style="font-weight:700; color:#0C4533;"><i class="fas fa-shield-halved" style="color:${isApproved ? '#0C855B' : '#D97706'};"></i> ${inv.planName}</span>
+          </td>
+          <td style="font-weight:800; color:#0C4533;">$${amt.toLocaleString(undefined, {minimumFractionDigits:2, maximumFractionDigits:2})}</td>
+          <td style="font-weight:700; color:#0C4533;">${(rate * 100).toFixed(0)}% / day</td>
+          <td style="font-weight:800; color:${isApproved ? '#0C855B' : '#D97706'};">
+            +$${dailyEarn.toLocaleString(undefined, {minimumFractionDigits:2, maximumFractionDigits:2})} / day
+            ${isApproved ? `<div style="font-size:0.72rem; color:#0C855B; font-weight:700; margin-top:2px;"><i class="fas fa-bolt"></i> Live Yield: +$${(Number(inv.accruedProfit) || dailyEarn).toFixed(2)}</div>` : `<div style="font-size:0.70rem; color:#D97706; font-weight:600; margin-top:2px;"><i class="fas fa-clock"></i> Starts on Approval</div>`}
+          </td>
+          <td>
+            <div style="display:flex; align-items:center; gap:0.4rem;">
+              ${isApproved ? `
+                <span class="inst-status-badge inst-status-completed" style="font-size:0.68rem; padding:0.18rem 0.45rem;">
+                  <i class="fas fa-circle-check" style="font-size:0.55rem; color:#0C855B;"></i> Active &amp; Compounding
+                </span>
+                <button class="inst-btn-social" style="padding:0.25rem 0.6rem; font-size:0.72rem; color:#0C4533; border-color:var(--inst-border); background:#F6FAF8;" onclick="window.openInvestModal('${inv.planName}')">
+                  <i class="fas fa-plus"></i> Top Up
+                </button>
+              ` : `
+                <span class="inst-status-badge inst-status-pending" style="font-size:0.68rem; padding:0.18rem 0.5rem; background:#FEF3C7; color:#B45309; border:1px solid #FCD34D; font-weight:700;">
+                  <i class="fas fa-clock" style="font-size:0.55rem; color:#D97706;"></i> Pending Desk Approval
+                </span>
+                <span style="font-size:0.72rem; color:#B45309; font-weight:600;"><i class="fas fa-hourglass-half"></i> Under Desk Review</span>
+              `}
+            </div>
+          </td>
+        `;
+        tbody.appendChild(tr);
+      });
+    });
+  };
+
+  // 9. Execute Investment Plan Activation (Balance, Crypto)
+  window.activateInvestmentPlan = function(planName, amount, fundingMethod, extra) {
+    const u = investorState.user;
+    if (!u || !u.isLoggedIn) {
+      window.showToast('Please sign in to make an investment.', 'error');
+      window.navigateTo('signin');
+      return false;
+    }
+    if (u.status === 'Suspended' || u.status === 'suspended') {
+      window.showToast('Account Suspended: All investment activities have been restricted by Compliance. Contact compliance@valterracapitals.com', 'error');
+      return false;
+    }
+
+    const numAmt = parseFloat(amount);
+    if (!numAmt || numAmt <= 0) {
+      window.showToast('Please enter a valid investment amount.', 'error');
+      return false;
+    }
+
+    const now = new Date();
+    const dateStr = now.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+
+    let rate = 0.10;
+    const lower = planName.toLowerCase();
+    if (lower.includes('silver')) rate = 0.15;
+    else if (lower.includes('gold') && (lower.includes('plan') || lower.includes('18%'))) rate = 0.18;
+    else if (lower.includes('diamond')) rate = 0.20;
+    else if (lower.includes('btc') || lower.includes('bitcoin')) rate = 0.14;
+    else if (lower.includes('eth') || lower.includes('ethereum')) rate = 0.12;
+    else if (lower.includes('bullion')) rate = 0.08;
+
+    const contractId = 'INV-' + Math.floor(1000 + Math.random() * 9000) + '-ACT';
+    const dailyProfitVal = Number((numAmt * rate).toFixed(2));
+
+    if (fundingMethod === 'balance') {
+      if (numAmt > u.liquidUSD) {
+        window.showToast(`Insufficient liquid USD balance ($${u.liquidUSD.toLocaleString()}). Please deposit funds.`, 'error');
+        return false;
+      }
+
+      // Escrow from liquid USD while pending approval
+      const newLiquid = Math.max(0, u.liquidUSD - numAmt);
+
+      const invContract = {
+        id: contractId,
+        planName: planName,
+        amount: numAmt,
+        dailyRate: rate,
+        dailyProfit: dailyProfitVal,
+        startDate: dateStr,
+        startTimestamp: null, // Pending desk approval; yield starts on admin approval
+        status: 'Pending Approval',
+        accruedProfit: 0.00,
+        totalEarned: 0.00,
+        fundingMethod: 'balance'
+      };
+
+      if (!Array.isArray(u.activeInvestments)) u.activeInvestments = [];
+      u.activeInvestments.unshift(invContract);
+
+      u.liquidUSD = newLiquid;
+      u.tier = planName;
+
+      // Submit to Admin Pending Queue for desk approval
+      const depRecord = {
+        id: window.valterraNewId ? window.valterraNewId('DEP-ALLOC') : ('DEP-ALLOC-' + Math.floor(1000 + Math.random() * 9000)),
+        contractId: contractId,
+        planName: planName,
+        userId: u.id,
+        userName: u.fullName || u.name || 'Valterra Investor',
+        userEmail: u.email || 'client@valterra.com',
+        coinAmount: `$${numAmt.toLocaleString(undefined, {minimumFractionDigits:2})} USD`,
+        usdAmount: numAmt,
+        network: 'Account Balance',
+        txHash: '0x' + Math.random().toString(16).substring(2, 10),
+        status: 'Pending',
+        fundingMethod: 'balance',
+        date: dateStr
+      };
+
+      if (window.valterraAdmin && window.valterraAdmin.recordDeposit) {
+        window.valterraAdmin.recordDeposit(depRecord);
+      }
+      if (window.valterraBroadcast) window.valterraBroadcast('action_queue_updated');
+
+      const txObj = {
+        date: dateStr,
+        type: 'Plan Allocation Request',
+        category: 'invest',
+        asset: `${planName} (Balance)`,
+        amount: `-$${numAmt.toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2})}`,
+        txid: invContract.id,
+        status: 'Pending Desk Approval'
+      };
+
+      if (window.valterraAdmin && window.valterraAdmin.updateUser) {
+        window.valterraAdmin.updateUser(u.id, {
+          liquidUSD: newLiquid,
+          tier: u.tier,
+          activeInvestments: u.activeInvestments
+        });
+        window.valterraAdmin.addUserTransaction(u.id, txObj);
+        if (window.valterraAdmin.setStoredUserInvestments) {
+          window.valterraAdmin.setStoredUserInvestments(u.id, u.email, u.activeInvestments);
+        }
+      } else {
+        investorState.transactions.unshift(txObj);
+      }
+
+      window.syncActiveInvestorState();
+      window.renderActiveInvestmentsTable(u.activeInvestments);
+      window.showToast(`📋 Allocation order for ${planName} ($${numAmt.toLocaleString()}) submitted! Desk approval is required before live yield begins compounding.`, 'info');
+      window.closeAllModals();
+      window.navigateTo('dashboard');
+      window.switchInstTab('home');
+      return true;
+    } else if (fundingMethod === 'crypto') {
+      const coin = extra?.coin || 'BTC';
+      const hash = extra?.txHash || ('0x' + Math.random().toString(16).substring(2, 10));
+      const depId = window.valterraNewId('DEP-PLAN');
+
+      const invContract = {
+        id: contractId,
+        planName: planName,
+        amount: numAmt,
+        dailyRate: rate,
+        dailyProfit: dailyProfitVal,
+        startDate: dateStr,
+        startTimestamp: null, // Pending desk approval; yield starts on admin approval
+        status: 'Pending Approval',
+        accruedProfit: 0.00,
+        totalEarned: 0.00,
+        fundingMethod: 'crypto',
+        coin: coin,
+        txHash: hash
+      };
+
+      if (!Array.isArray(u.activeInvestments)) u.activeInvestments = [];
+      u.activeInvestments.unshift(invContract);
+      u.tier = planName;
+
+      const depRecord = {
+        id: depId,
+        contractId: contractId,
+        planName: planName,
+        userId: u.id,
+        userName: u.fullName || u.name || 'Valterra Investor',
+        userEmail: u.email || 'client@valterra.com',
+        coin: coin,
+        coinAmount: `$${numAmt.toLocaleString(undefined, {minimumFractionDigits:2})} (${coin})`,
+        usdAmount: numAmt,
+        network: coin,
+        txHash: hash,
+        status: 'Pending',
+        fundingMethod: 'crypto',
+        date: dateStr
+      };
+
+      if (window.valterraAdmin && window.valterraAdmin.recordDeposit) {
+        window.valterraAdmin.recordDeposit(depRecord);
+      }
+      if (window.valterraBroadcast) window.valterraBroadcast('action_queue_updated');
+
+      const txObj = {
+        date: dateStr,
+        type: 'Plan Deposit & Activation',
+        category: 'deposit',
+        asset: `${coin} (${planName})`,
+        amount: `+$${numAmt.toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2})}`,
+        txid: hash,
+        status: 'Pending Desk Verification'
+      };
+
+      if (window.valterraAdmin && window.valterraAdmin.updateUser) {
+        window.valterraAdmin.updateUser(u.id, {
+          tier: u.tier,
+          activeInvestments: u.activeInvestments
+        });
+        window.valterraAdmin.addUserTransaction(u.id, txObj);
+        if (window.valterraAdmin.setStoredUserInvestments) {
+          window.valterraAdmin.setStoredUserInvestments(u.id, u.email, u.activeInvestments);
+        }
+      } else {
+        investorState.transactions.unshift(txObj);
+      }
+
+      window.syncActiveInvestorState();
+      window.renderActiveInvestmentsTable(u.activeInvestments);
+      window.showToast(`📋 Payment for ${planName} ($${numAmt.toLocaleString()}) submitted! The desk must verify & approve your deposit before daily yield begins.`, 'info');
+      window.closeAllModals();
+      window.navigateTo('dashboard');
+      window.switchInstTab('home');
+      return true;
+    }
+  };
+
+  window.openInvestAction = function(planName) {
+    if (window.openInvestModal) {
+      window.openInvestModal(planName);
+    } else {
+      window.showToast(`Initializing allocation order for ${planName}...`, 'info');
+      window.switchInstTab('deposits');
+    }
+  };
+
+  window.toggleNotificationsMenu = function() {
+    window.showToast('Notifications: 1 New Yield Credited, 1 Bi-monthly Audit Report Ready.', 'info');
+  };
+
+  // Initialize and restore authenticated session from Supabase live storage
+  document.addEventListener('DOMContentLoaded', async () => {
+    const rawHash = (window.location.hash || '').toLowerCase();
+    const rawSearch = (window.location.search || '').toLowerCase();
+    const initialCb = (typeof window.getInitialAuthCallback === 'function') ? window.getInitialAuthCallback() : null;
+    const isRecoveryRedirect = rawHash.includes('type=recovery') || rawSearch.includes('type=recovery');
+    const liveSearchParams = new URLSearchParams(window.location.search);
+    const isPkceCode = !isRecoveryRedirect && liveSearchParams.has('code');
+    const isEmailConfirmLanding = Boolean(initialCb && initialCb.isEmailConfirm) || (!isRecoveryRedirect && (
+                                  rawHash.startsWith('#confirm-email') ||
+                                  rawHash.startsWith('#confirm') ||
+                                  isPkceCode ||
+                                  liveSearchParams.has('token_hash') ||
+                                  /(?:^|[?&#])type=(?:signup|email_confirmation|email|email_change)(?:&|$)/.test(rawHash) ||
+                                  /(?:^|[?&])type=(?:signup|email_confirmation|email|email_change)(?:&|$)/.test(rawSearch)));
+    const wasLoggedOut = sessionStorage.getItem('valterra_logged_out') === 'true';
+
+    // If the user logged out, clear any residual Supabase tokens and require manual sign-in
+    if (wasLoggedOut) {
+      investorState.user.isLoggedIn = false;
+      try { sessionStorage.removeItem('valterra_session_active'); } catch (e) {}
+      if (window.sbSignOut) {
+        try { await window.sbSignOut(); } catch (e) {}
+      }
+    }
+
+    // 1. Attempt to restore live session from Supabase if active (skip on confirm-email or after explicit logout)
+    if (!wasLoggedOut && !isEmailConfirmLanding && window.isSupabaseConfigured && window.isSupabaseConfigured() && window.sbGetCurrentUser) {
+      try {
+        const sessionData = await window.sbGetCurrentUser();
+        if (sessionData && sessionData.user) {
+          const u = sessionData.user;
+          const p = sessionData.profile || {};
+          const isMasterAdminEmail = (u.email && (u.email.toLowerCase() === 'info@valterracapitals.com' || u.email.toLowerCase() === 'admin@valterracapitals.com' || u.email.toLowerCase() === 'admin@valterra.capital'));
+
+          if (p.is_admin || isMasterAdminEmail) {
+            const activeAdmin = {
+              id: u.id,
+              name: p.full_name || u.user_metadata?.full_name || 'Administrator',
+              email: u.email,
+              role: 'Administrator'
+            };
+            const nowStr = Date.now().toString();
+            sessionStorage.setItem('valterra_admin_session', 'true');
+            sessionStorage.setItem('valterra_active_admin', JSON.stringify(activeAdmin));
+            sessionStorage.setItem('valterra_admin_last_activity', nowStr);
+            if (window.updateHeaderAuthUI) window.updateHeaderAuthUI();
+            if (window.location.hash.includes('admin') && window.initAdminPanel) {
+              window.initAdminPanel();
+            }
+            return;
+          }
+
+          const verState = resolveLiveVerificationState(u, p, null);
+          const hasExplicitSession = sessionStorage.getItem('valterra_session_active') === 'true';
+          if (!verState.isVerified && !hasExplicitSession) {
+            if (window.sbSignOut) {
+              try { await window.sbSignOut(); } catch (e) {}
+            }
+          } else {
+            if (verState.needsServerSync) {
+              syncEmailConfirmationToServer(u, sessionData.session?.access_token);
+            }
+            const bal = parseFloat(p.balance || 0);
+            const liq = (p.liquid_usd !== undefined && p.liquid_usd !== null) ? parseFloat(p.liquid_usd) : bal;
+            const prof = parseFloat(p.profit_val || 0);
+            const goldVal = parseFloat(p.gold_balance_grams || 0) / 31.1035;
+
+            investorState.user.id = u.id;
+            investorState.user.name = p.full_name || u.user_metadata?.full_name || u.email.split('@')[0];
+            investorState.user.email = u.email;
+            investorState.user.phone = p.phone || u.user_metadata?.phone || '';
+            investorState.user.country = p.country || 'United States';
+            investorState.user.tier = p.selected_plan || p.tier || 'Standard Investor';
+            investorState.user.referralCode = p.referral_code || '';
+            investorState.user.portfolioVal = bal;
+            investorState.user.liquidUSD = liq;
+            investorState.user.profitVal = prof;
+            investorState.user.goldOz = goldVal;
+            investorState.user.is_verified = verState.isVerified;
+            investorState.user.verification_status = verState.verificationStatus;
+            investorState.user.status = p.status === 'suspended' ? 'Suspended' : 'Active';
+            investorState.user.isLoggedIn = true;
+            sessionStorage.setItem('valterra_session_active', 'true');
+            sessionStorage.removeItem('valterra_logged_out');
+
+            // Sync with Admin memory store if present
+            if (window.valterraAdmin) {
+              let matched = window.valterraAdmin.getUserById(u.id) ||
+                            window.valterraAdmin.getAllUsers().find(x => x.email && x.email.toLowerCase() === u.email.toLowerCase());
+              if (matched) {
+                matched.id = u.id;
+                matched.name = investorState.user.name;
+                matched.email = investorState.user.email;
+                matched.phone = investorState.user.phone;
+                matched.tier = investorState.user.tier;
+                matched.portfolioVal = bal; // database is the source of truth
+                matched.liquidUSD = liq;
+                matched.profitVal = prof;
+                matched.is_verified = verState.isVerified;
+                matched.verification_status = verState.verificationStatus;
+                window.valterraAdmin.setActiveUserId(matched.id);
+              } else {
+                const existingInvs = getUserActiveInvestments(u.id || investorState.user.email);
+                window.valterraAdmin.registerNewUser({
+                  id: u.id,
+                  name: investorState.user.name,
+                  email: investorState.user.email,
+                  phone: investorState.user.phone,
+                  country: investorState.user.country,
+                  tier: investorState.user.tier,
+                  portfolioVal: bal,
+                  liquidUSD: liq,
+                  profitVal: prof,
+                  goldOz: goldVal,
+                  cryptoCoins: 0,
+                  is_verified: verState.isVerified,
+                  verification_status: verState.verificationStatus,
+                  activeInvestments: existingInvs,
+                  transactions: [],
+                  status: 'Active'
+                });
+              }
+            }
+          }
+        }
+      } catch (err) {
+        console.warn('Session restoration notice:', err);
+      }
+    }
+
+    // Restore tab impersonation / offline mock session only if Supabase is offline or admin switched user
+    if (!investorState.user.isLoggedIn && window.valterraAdmin && window.valterraAdmin.getActiveUser) {
+      const canRestoreTabUser = !window.isSupabaseConfigured?.() || window.isAdminAuthenticated?.();
+      if (canRestoreTabUser && sessionStorage.getItem('valterra_logged_out') !== 'true' && sessionStorage.getItem('valterra_session_active') === 'true') {
+        const localActive = window.valterraAdmin.getActiveUser();
+        if (localActive && (localActive.id || localActive.email)) {
+          investorState.user.isLoggedIn = true;
+        }
+      }
+    }
+
+    // 2. Synchronize UI
+    window.syncActiveInvestorState();
+
+    // 3. Synchronize live system deposit wallets from Supabase
+    if (window.syncClientDepositFromSupabase) {
+      window.syncClientDepositFromSupabase();
+    }
+
+    // 4. Pull this investor's full server state only while actively signed in
+    if (!wasLoggedOut && !isEmailConfirmLanding && sessionStorage.getItem('valterra_session_active') === 'true' && window.refreshInvestorFromServer) {
+      window.refreshInvestorFromServer({ force: true });
+    }
+  });
+
+  // 30-Minute Institutional Inactivity Session Expiration Tracker
+  const updateSessionActivity = () => {
+    if (investorState.user?.isLoggedIn) {
+      sessionStorage.setItem('valterra_last_activity', Date.now().toString());
+    }
+  };
+  ['mousedown', 'keydown', 'touchstart', 'scroll'].forEach(evt => {
+    window.addEventListener(evt, updateSessionActivity, { passive: true });
+  });
+
+  setInterval(() => {
+    if (investorState.user?.isLoggedIn) {
+      const last = parseInt(sessionStorage.getItem('valterra_last_activity') || '0', 10);
+      const now = Date.now();
+      // If idle for over 30 minutes, automatically log out
+      if (last > 0 && (now - last > 30 * 60 * 1000)) {
+        window.handleInstLogout('Session expired due to 30 minutes of inactivity. Please log in again.');
+      }
+    }
+  }, 30000);
+
+  // Cross-tab BroadcastChannel listener for logout, account deletion, and suspension (zero localStorage)
+  try {
+    const syncBus = window.getValterraSyncBus ? window.getValterraSyncBus() : null;
+    if (syncBus) {
+      syncBus.addEventListener('message', (e) => {
+        const msg = e && e.data;
+        if (!msg || !msg.type) return;
+        if (msg.type === 'investor_logged_out') {
+          if (window.isInvestorLoggedIn && window.isInvestorLoggedIn()) {
+            window.handleInstLogout('Signed out. Please log in again.');
+          }
+          return;
+        }
+        const data = msg.payload || {};
+        const currentId = investorState.user?.id;
+        const currentEmail = investorState.user?.email;
+        const matchesUser = (currentId && (currentId === data.id || currentId === data.email)) ||
+                            (currentEmail && (currentEmail.toLowerCase() === (data.email || '').toLowerCase() || currentEmail.toLowerCase() === (data.id || '').toLowerCase()));
+        if (!matchesUser) return;
+
+        if (msg.type === 'account_deleted') {
+          window.terminateDeletedSession('This account was closed by administration. Session terminated.');
+        } else if (msg.type === 'account_status') {
+          investorState.user.status = data.status;
+          window.syncActiveInvestorState();
+          if (data.status === 'Suspended') {
+            window.showToast('Notice: Account status set to Suspended by Compliance. Transactions restricted.', 'error');
+          } else if (data.status === 'Active') {
+            window.showToast('Notice: Account privileges restored to Active.', 'success');
+          }
+        }
+      });
+    }
+  } catch (err) {}
+
+  // Ensure any Supabase SIGNED_OUT event locks the dashboard immediately
+  try {
+    const sbClientForAuth = window.getSupabaseClient ? window.getSupabaseClient() : null;
+    if (sbClientForAuth && sbClientForAuth.auth && typeof sbClientForAuth.auth.onAuthStateChange === 'function') {
+      sbClientForAuth.auth.onAuthStateChange((event) => {
+        if (event === 'SIGNED_OUT' && window.isInvestorLoggedIn && window.isInvestorLoggedIn()) {
+          window.handleInstLogout('Session signed out. Please log in again.');
+        }
+      });
+    }
+  } catch (err) {}
+
+  // ===========================================================================
+  // CROSS-DEVICE LIVE SYNC: Supabase is the single source of truth.
+  // Refresh on login, session restore, tab focus, Realtime signals & 30s fallback.
+  // ===========================================================================
+  let investorRefreshInFlight = null;
+  let investorRefreshQueued = null;
+  let investorLastRefreshAt = 0;
+  const INVESTOR_REFRESH_MIN_GAP_MS = 4000;
+  const INVESTOR_REFRESH_INTERVAL_MS = 30000;
+
+  window.refreshInvestorFromServer = function (opts) {
+    const force = Boolean(opts && opts.force);
+    if (investorRefreshInFlight) {
+      // A forced refresh (e.g. a live update) must read data newer than the
+      // request already running, so queue one more run after it.
+      if (!force) return investorRefreshInFlight;
+      if (!investorRefreshQueued) {
+        investorRefreshQueued = investorRefreshInFlight.then(() => {
+          investorRefreshQueued = null;
+          return window.refreshInvestorFromServer({ force: true });
+        });
+      }
+      return investorRefreshQueued;
+    }
+    if (!force && Date.now() - investorLastRefreshAt < INVESTOR_REFRESH_MIN_GAP_MS) {
+      return Promise.resolve(false);
+    }
+
+    investorRefreshInFlight = (async () => {
+      try {
+        if (sessionStorage.getItem('valterra_logged_out') === 'true') return false;
+        if (sessionStorage.getItem('valterra_session_active') !== 'true') return false;
+        if (!window.isSupabaseConfigured || !window.isSupabaseConfigured() || !window.getSupabaseClient) return false;
+        if (!window.valterraAdmin) return false;
+        if (window.isAdminAuthenticated ? window.isAdminAuthenticated() : (sessionStorage.getItem('valterra_admin_session') === 'true')) return false;
+
+        const sb = window.getSupabaseClient();
+        if (!sb) return false;
+        const token = window.getSupabaseAccessToken ? await window.getSupabaseAccessToken(false) : null;
+        if (!token) return false;
+        const { data } = await sb.auth.getSession();
+        const session = data && data.session;
+        if (!session || !session.user) return false;
+
+        const uid = session.user.id;
+        if (window.valterraAdmin.flushSyncOutbox) await window.valterraAdmin.flushSyncOutbox();
+        const [profile, view] = await Promise.all([
+          window.sbGetProfile ? window.sbGetProfile(uid) : null,
+          window.valterraPlatform ? window.valterraPlatform.get() : null
+        ]);
+        if (!profile) {
+          // Profile was deleted on the server while session remained open
+          window.terminateDeletedSession('This account is no longer active. Session terminated.');
+          return false;
+        }
+        if (profile.is_admin) return false;
+
+        const email = String(profile.email || session.user.email || '').toLowerCase();
+        let user = window.valterraAdmin.getUserById(uid) ||
+          window.valterraAdmin.getAllUsers().find(x => x.email && x.email.toLowerCase() === email);
+
+        const bal = Number(profile.balance) || 0;
+        const liq = (profile.liquid_usd !== undefined && profile.liquid_usd !== null) ? Number(profile.liquid_usd) : bal;
+        const prof = Number(profile.profit_val) || 0;
+        const goldOz = (Number(profile.gold_balance_grams) || 0) / 31.1035;
+        const verState = resolveLiveVerificationState(session.user, profile, view);
+        if (verState.needsServerSync) {
+          syncEmailConfirmationToServer(session.user, token);
+        }
+        const fields = {
+          id: uid,
+          name: profile.full_name || (user && user.name) || email.split('@')[0],
+          email: profile.email || email,
+          phone: profile.phone || (user && user.phone) || '',
+          country: profile.country || (user && user.country) || 'United States',
+          tier: profile.selected_plan || profile.tier || (user && user.tier) || 'Standard Investor',
+          referralCode: profile.referral_code || (user && user.referralCode) || '',
+          portfolioVal: bal,
+          liquidUSD: liq,
+          profitVal: prof,
+          goldOz,
+          is_verified: verState.isVerified,
+          verification_status: verState.verificationStatus,
+          status: profile.status === 'suspended' ? 'Suspended' : 'Active'
+        };
+
+        if (user) {
+          Object.assign(user, fields);
+        } else {
+          user = window.valterraAdmin.registerNewUser(Object.assign({
+            cryptoCoins: 0,
+            activeInvestments: [],
+            transactions: []
+          }, fields));
+        }
+
+        if (view && view.success && view.role === 'investor' && window.valterraAdmin.applyInvestorServerView) {
+          await window.valterraAdmin.applyInvestorServerView(view, user, { preserveVerified: verState.providerVerified });
+        } else {
+          window.valterraAdmin.saveUsers();
+        }
+
+        if (window.valterraAdmin.activeUserId !== user.id) window.valterraAdmin.setActiveUserId(user.id);
+        investorState.user.isLoggedIn = true;
+        investorLastRefreshAt = Date.now();
+
+        window.syncActiveInvestorState();
+        if (window.renderActiveInvestmentsTable) {
+          window.renderActiveInvestmentsTable(user.activeInvestments || []);
+        }
+        return true;
+      } catch (err) {
+        console.warn('Investor refresh notice:', err);
+        return false;
+      } finally {
+        investorRefreshInFlight = null;
+      }
+    })();
+
+    return investorRefreshInFlight;
+  };
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') window.refreshInvestorFromServer();
+  });
+  window.addEventListener('focus', () => window.refreshInvestorFromServer());
+  window.addEventListener('online', () => window.refreshInvestorFromServer({ force: true }));
+  setInterval(() => {
+    if (document.visibilityState === 'visible' && window.isInvestorLoggedIn && window.isInvestorLoggedIn()) {
+      window.refreshInvestorFromServer();
+    }
+  }, INVESTOR_REFRESH_INTERVAL_MS);
+
+})();
+

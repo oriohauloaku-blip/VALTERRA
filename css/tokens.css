@@ -1,0 +1,87 @@
+/* Valterra Capital - Luxury White & Forest/Lime Design System Tokens */
+@import url('https://fonts.googleapis.com/css2?family=Cinzel:wght@400;600;700;800&family=Inter:wght@300;400;500;600;700&family=Playfair+Display:ital,wght@0,400;0,600;0,700;0,900;1,400;1,600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap');
+
+:root {
+  /* Brand Core Palette (Derived from the Official Valterra Logo) */
+  --color-forest-primary: #0C4533;
+  --color-forest-dark: #082E22;
+  --color-forest-deep: #051F17;
+  --color-forest-light: #15664D;
+  --color-forest-glow: rgba(12, 69, 51, 0.25);
+  --color-forest-subtle: rgba(12, 69, 51, 0.06);
+
+  --color-lime-accent: #9ACD32;
+  --color-lime-light: #A8E036;
+  --color-lime-dark: #7FA822;
+  --color-lime-glow: rgba(154, 205, 50, 0.35);
+  --color-lime-subtle: rgba(154, 205, 50, 0.14);
+
+  /* Clean Light Theme Surfaces */
+  --color-white: #FFFFFF;
+  --color-bg-body: #FFFFFF;
+  --color-bg-surface: #F6FAF8;
+  --color-bg-surface-alt: #EDF4F0;
+  --color-bg-card: #FFFFFF;
+  --color-bg-elevated: #FFFFFF;
+
+  /* Typography Colors */
+  --color-text-main: #10261E;
+  --color-text-body: #324B40;
+  --color-text-muted: #647E73;
+  --color-text-light: #8BA298;
+
+  /* Borders & Dividers */
+  --color-border: #DFECE5;
+  --color-border-subtle: #E8F2EC;
+  --color-border-hover: #9ACD32;
+  --color-border-forest: #0C4533;
+
+  /* Status Colors */
+  --color-success: #0C855B;
+  --color-warning: #D97706;
+  --color-danger: #DC2626;
+  --color-info: #0284C7;
+
+  /* Typography Fonts */
+  --font-serif: 'Playfair Display', Georgia, serif;
+  --font-display: 'Plus Jakarta Sans', 'Playfair Display', sans-serif;
+  --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --font-accent: 'Plus Jakarta Sans', sans-serif;
+
+  /* Elevation & Luxury Shadows */
+  --shadow-subtle: 0 4px 20px rgba(12, 69, 51, 0.05);
+  --shadow-card: 0 10px 30px rgba(12, 69, 51, 0.07), 0 1px 4px rgba(12, 69, 51, 0.03);
+  --shadow-luxury: 0 20px 50px rgba(12, 69, 51, 0.12), 0 0 25px rgba(154, 205, 50, 0.1);
+  --shadow-forest: 0 10px 30px rgba(12, 69, 51, 0.25);
+  --shadow-lime: 0 8px 25px rgba(154, 205, 50, 0.35);
+
+  /* Glassmorphism on Light Theme */
+  --glass-bg: rgba(255, 255, 255, 0.92);
+  --glass-bg-card: rgba(255, 255, 255, 0.96);
+  --glass-bg-hover: #FFFFFF;
+  --glass-blur: blur(20px);
+  --glass-border: 1px solid rgba(223, 236, 229, 0.85);
+
+  /* Gradients */
+  --grad-hero-light: radial-gradient(circle at 50% 10%, rgba(154, 205, 50, 0.08) 0%, rgba(246, 250, 248, 0.8) 50%, #FFFFFF 100%);
+  --grad-forest-text: linear-gradient(135deg, #0C4533 0%, #15664D 70%, #9ACD32 100%);
+  --grad-lime-text: linear-gradient(135deg, #0C4533 0%, #7FA822 60%, #9ACD32 100%);
+  --grad-forest-btn: linear-gradient(135deg, #0C4533 0%, #082E22 100%);
+  --grad-lime-btn: linear-gradient(135deg, #8DB828 0%, #A5DB33 100%);
+  --grad-card: linear-gradient(145deg, #FFFFFF 0%, #F8FAF9 100%);
+  --grad-dark-section: linear-gradient(135deg, #082E22 0%, #051F17 100%);
+
+  /* Transitions */
+  --transition-fast: 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+  --transition-medium: 0.35s cubic-bezier(0.16, 1, 0.3, 1);
+  --transition-smooth: 0.5s cubic-bezier(0.25, 1, 0.5, 1);
+
+  /* Layout */
+  --container-max: 1320px;
+  --container-wide: 1480px;
+  --radius-sm: 8px;
+  --radius-md: 14px;
+  --radius-lg: 20px;
+  --radius-xl: 28px;
+  --radius-full: 9999px;
+}

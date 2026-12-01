@@ -1,0 +1,135 @@
+<svg width="600" height="850" viewBox="0 0 600 850" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <!-- Deep Forest Green & Obsidian Luxury Architecture -->
+  <rect width="600" height="850" fill="url(#vaultBgGrad)"/>
+  
+  <defs>
+    <!-- Background Gradient -->
+    <linearGradient id="vaultBgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#03170F"/>
+      <stop offset="35%" stop-color="#0C4533"/>
+      <stop offset="70%" stop-color="#082A1F"/>
+      <stop offset="100%" stop-color="#020E09"/>
+    </linearGradient>
+
+    <!-- Gold Gradients -->
+    <linearGradient id="goldTopGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FFF8D6"/>
+      <stop offset="40%" stop-color="#F2CA47"/>
+      <stop offset="100%" stop-color="#B88A1A"/>
+    </linearGradient>
+    <linearGradient id="goldFrontGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#E2B734"/>
+      <stop offset="50%" stop-color="#FFF3A6"/>
+      <stop offset="100%" stop-color="#B58816"/>
+    </linearGradient>
+    <linearGradient id="goldSideGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#C59A20"/>
+      <stop offset="100%" stop-color="#694D06"/>
+    </linearGradient>
+
+    <!-- Lime Radiance -->
+    <radialGradient id="limeAura" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#9ACD32" stop-opacity="0.45"/>
+      <stop offset="60%" stop-color="#0C4533" stop-opacity="0.15"/>
+      <stop offset="100%" stop-color="#03170F" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Glowing Lines -->
+    <linearGradient id="glowLine" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#9ACD32" stop-opacity="0"/>
+      <stop offset="50%" stop-color="#9ACD32" stop-opacity="0.8"/>
+      <stop offset="100%" stop-color="#9ACD32" stop-opacity="0"/>
+    </linearGradient>
+
+    <filter id="glowFilter" x="-20%" y="-20%" width="140%" height="140%">
+      <feGaussianBlur stdDeviation="8" result="blur" />
+      <feComposite in="SourceGraphic" in2="blur" operator="over" />
+    </filter>
+  </defs>
+
+  <!-- Lime Atmosphere & Radial Spotlight -->
+  <circle cx="300" cy="420" r="380" fill="url(#limeAura)"/>
+
+  <!-- Vault Deep Circular Steel Ring Background -->
+  <g opacity="0.35">
+    <circle cx="300" cy="420" r="260" stroke="#0E6349" stroke-width="3" stroke-dasharray="10 15"/>
+    <circle cx="300" cy="420" r="220" stroke="#9ACD32" stroke-width="1.5" stroke-dasharray="4 8"/>
+    <circle cx="300" cy="420" r="180" stroke="#0E6349" stroke-width="2"/>
+  </g>
+
+  <!-- Architectural Laser Grid -->
+  <path d="M0 680 L600 680" stroke="#0E6349" stroke-width="1.5" opacity="0.7"/>
+  <path d="M0 750 L600 750" stroke="#0E6349" stroke-width="1.5" opacity="0.4"/>
+  <path d="M40 850 L240 650" stroke="#0E6349" stroke-width="1.5" opacity="0.5"/>
+  <path d="M560 850 L360 650" stroke="#0E6349" stroke-width="1.5" opacity="0.5"/>
+  <path d="M0 480 Q300 370 600 480" stroke="url(#glowLine)" stroke-width="2.5" filter="url(#glowFilter)"/>
+
+  <!-- Cryptographic Blockchain Network & Floating Token Badges -->
+  <g>
+    <!-- Bitcoin Node -->
+    <circle cx="150" cy="210" r="32" fill="#082C20" stroke="#9ACD32" stroke-width="2"/>
+    <text x="150" y="219" fill="#9ACD32" font-family="'Inter', sans-serif" font-size="24" font-weight="900" text-anchor="middle">₿</text>
+    
+    <!-- Ethereum Node -->
+    <circle cx="450" cy="240" r="28" fill="#082C20" stroke="#9ACD32" stroke-width="2"/>
+    <text x="450" y="248" fill="#9ACD32" font-family="'Inter', sans-serif" font-size="20" font-weight="900" text-anchor="middle">Ξ</text>
+
+    <!-- Gold Bullion Badge Node -->
+    <circle cx="300" cy="150" r="26" fill="#082C20" stroke="#E2B734" stroke-width="2"/>
+    <text x="300" y="157" fill="#E2B734" font-family="'Inter', sans-serif" font-size="14" font-weight="900" text-anchor="middle">999.9</text>
+
+    <!-- Network Lines -->
+    <line x1="182" y1="210" x2="274" y2="150" stroke="#9ACD32" stroke-width="1.5" stroke-dasharray="4 4" opacity="0.6"/>
+    <line x1="422" y1="240" x2="326" y2="150" stroke="#9ACD32" stroke-width="1.5" stroke-dasharray="4 4" opacity="0.6"/>
+    <line x1="182" y1="210" x2="422" y2="240" stroke="#9ACD32" stroke-width="1" stroke-dasharray="2 4" opacity="0.4"/>
+  </g>
+
+  <!-- Monumental Stack of 99.99 Fine Gold Bullion Ingots (3D Isometric) -->
+  <g transform="translate(120, 390)">
+    <!-- Base Layer Bar 1 (Bottom Left) -->
+    <g transform="translate(0, 160)">
+      <polygon points="0,32 55,0 230,0 175,32" fill="url(#goldTopGrad)"/>
+      <polygon points="0,32 175,32 175,68 0,68" fill="url(#goldFrontGrad)"/>
+      <polygon points="175,32 230,0 230,36 175,68" fill="url(#goldSideGrad)"/>
+      <text x="88" y="53" fill="#694D06" font-family="'Inter', sans-serif" font-size="10" font-weight="800" letter-spacing="1.5">FINE 999.9 GOLD</text>
+    </g>
+
+    <!-- Base Layer Bar 2 (Bottom Right) -->
+    <g transform="translate(140, 160)">
+      <polygon points="0,32 55,0 230,0 175,32" fill="url(#goldTopGrad)"/>
+      <polygon points="0,32 175,32 175,68 0,68" fill="url(#goldFrontGrad)"/>
+      <polygon points="175,32 230,0 230,36 175,68" fill="url(#goldSideGrad)"/>
+      <text x="88" y="53" fill="#694D06" font-family="'Inter', sans-serif" font-size="10" font-weight="800" letter-spacing="1.5">1 KILO • LBMA</text>
+    </g>
+
+    <!-- Middle Layer Bar 1 -->
+    <g transform="translate(45, 100)">
+      <polygon points="0,32 55,0 230,0 175,32" fill="url(#goldTopGrad)"/>
+      <polygon points="0,32 175,32 175,68 0,68" fill="url(#goldFrontGrad)"/>
+      <polygon points="175,32 230,0 230,36 175,68" fill="url(#goldSideGrad)"/>
+      <text x="88" y="53" fill="#694D06" font-family="'Inter', sans-serif" font-size="10" font-weight="800" letter-spacing="1.5">VALTERRA CAPITAL</text>
+    </g>
+
+    <!-- Middle Layer Bar 2 -->
+    <g transform="translate(185, 100)">
+      <polygon points="0,32 55,0 230,0 175,32" fill="url(#goldTopGrad)"/>
+      <polygon points="0,32 175,32 175,68 0,68" fill="url(#goldFrontGrad)"/>
+      <polygon points="175,32 230,0 230,36 175,68" fill="url(#goldSideGrad)"/>
+      <text x="88" y="53" fill="#694D06" font-family="'Inter', sans-serif" font-size="10" font-weight="800" letter-spacing="1.5">ALLOCATED VAULT</text>
+    </g>
+
+    <!-- Top Crown Bar (Center Apex) -->
+    <g transform="translate(115, 40)">
+      <polygon points="0,32 55,0 230,0 175,32" fill="url(#goldTopGrad)"/>
+      <polygon points="0,32 175,32 175,68 0,68" fill="url(#goldFrontGrad)"/>
+      <polygon points="175,32 230,0 230,36 175,68" fill="url(#goldSideGrad)"/>
+      <text x="88" y="53" fill="#694D06" font-family="'Inter', sans-serif" font-size="11" font-weight="900" letter-spacing="2">FINE GOLD 999.9</text>
+    </g>
+  </g>
+
+  <!-- Golden Light Flares -->
+  <circle cx="260" cy="430" r="4" fill="#FFFFFF" filter="url(#glowFilter)"/>
+  <circle cx="380" cy="490" r="3.5" fill="#FFF490" filter="url(#glowFilter)"/>
+  <circle cx="450" cy="440" r="4" fill="#FFFFFF" filter="url(#glowFilter)"/>
+  <circle cx="200" cy="560" r="3" fill="#FFF490"/>
+</svg>

@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 130 120" width="100%" height="100%">
+  <defs>
+    <linearGradient id="iconDarkGreen" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#083023" />
+      <stop offset="100%" stop-color="#0E4A37" />
+    </linearGradient>
+    <linearGradient id="iconLime" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#8DB828" />
+      <stop offset="100%" stop-color="#A5DB33" />
+    </linearGradient>
+  </defs>
+
+  <!-- Left Wing Pillar -->
+  <polygon points="18,10 48,10 60,74 34,94" fill="url(#iconDarkGreen)" />
+  
+  <!-- Right Wing Pillar -->
+  <polygon points="110,10 80,10 68,74 94,94" fill="url(#iconDarkGreen)" />
+  
+  <!-- Central Terra Keystone Diamond -->
+  <polygon points="64,64 86,90 64,116 42,90" fill="url(#iconLime)" />
+</svg>

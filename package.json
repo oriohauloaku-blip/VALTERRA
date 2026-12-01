@@ -1,0 +1,19 @@
+{
+  "name": "valterra-capital",
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Ultra-Luxury Wealth Management & Global Investment Web Platform",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build && node build-dist.js",
+    "preview": "vite preview",
+    "start": "npx serve .",
+    "test": "node --test tests/*.test.js"
+  },
+  "devDependencies": {
+    "vite": "^8.2.2"
+  },
+  "dependencies": {
+    "@supabase/supabase-js": "^2.119.0"
+  }
+}

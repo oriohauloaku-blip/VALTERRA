@@ -1,0 +1,359 @@
+/* Valterra Capital - Formal Institutional Investor Vault Dashboard Styles */
+@import './tokens.css';
+
+.dashboard-container {
+  display: grid;
+  grid-template-columns: 280px 1fr;
+  min-height: calc(100vh - 100px);
+  background: #F4F8F6;
+  font-family: var(--font-body);
+}
+
+/* Formal Sidebar */
+.dash-sidebar {
+  background: #FFFFFF;
+  border-right: 1px solid var(--color-border);
+  padding: 2.2rem 1.4rem;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  box-shadow: 2px 0 10px rgba(12, 69, 51, 0.02);
+}
+
+.dash-user-profile-badge {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  padding: 1rem 1.1rem;
+  background: #F6FAF8;
+  border: 1.5px solid var(--color-border);
+  border-radius: 16px;
+  margin-bottom: 2rem;
+}
+
+.dash-user-avatar {
+  width: 48px;
+  height: 48px;
+  border-radius: 12px;
+  background: linear-gradient(135deg, var(--color-forest-primary) 0%, var(--color-forest-deep) 100%);
+  border: 2px solid var(--color-lime-accent);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 800;
+  color: #FFFFFF;
+  font-size: 1.15rem;
+  flex-shrink: 0;
+  box-shadow: 0 4px 10px rgba(12, 69, 51, 0.15);
+}
+
+.dash-user-meta {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.dash-user-name {
+  font-size: 0.96rem;
+  font-weight: 700;
+  color: var(--color-forest-primary);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  margin-bottom: 0.2rem;
+}
+
+.dash-tier-badge {
+  font-size: 0.72rem;
+  color: var(--color-forest-primary);
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.dash-tier-badge::before {
+  content: '';
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--color-lime-accent);
+}
+
+.dash-nav-menu {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.dash-nav-item {
+  display: flex;
+  align-items: center;
+  gap: 0.9rem;
+  padding: 0.8rem 1rem;
+  border-radius: 10px;
+  color: var(--color-text-body);
+  font-size: 0.88rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all var(--transition-fast);
+  text-decoration: none;
+  border: 1px solid transparent;
+}
+
+.dash-nav-item:hover {
+  background: #F0F6F3;
+  color: var(--color-forest-primary);
+}
+
+.dash-nav-item.active {
+  background: rgba(12, 69, 51, 0.08);
+  color: var(--color-forest-primary);
+  border: 1px solid rgba(12, 69, 51, 0.15);
+  font-weight: 700;
+}
+
+.dash-nav-item i {
+  width: 20px;
+  font-size: 1rem;
+  color: var(--color-forest-primary);
+  text-align: center;
+}
+
+/* Formal Content Area */
+.dash-content-area {
+  padding: 2.5rem 3rem;
+  overflow-y: auto;
+}
+
+.dash-header-ribbon {
+  background: #FFFFFF;
+  border: 1px solid var(--color-border);
+  border-radius: 18px;
+  padding: 1.5rem 2rem;
+  margin-bottom: 2rem;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 1.2rem;
+  box-shadow: var(--shadow-card);
+}
+
+.dash-client-id-badge {
+  font-family: monospace;
+  font-size: 0.82rem;
+  background: #F6FAF8;
+  padding: 0.3rem 0.65rem;
+  border-radius: 6px;
+  border: 1px solid var(--color-border);
+  color: var(--color-forest-primary);
+  font-weight: 700;
+}
+
+/* Formal Metric Cards */
+.dash-metrics-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 1.4rem;
+  margin-bottom: 2.2rem;
+}
+
+.dash-metric-card {
+  background: #FFFFFF;
+  border: 1px solid var(--color-border);
+  border-radius: 18px;
+  padding: 1.6rem 1.4rem;
+  position: relative;
+  overflow: hidden;
+  box-shadow: 0 4px 15px rgba(12, 69, 51, 0.03);
+  transition: transform var(--transition-fast), box-shadow var(--transition-fast);
+}
+
+.dash-metric-card:hover {
+  transform: translateY(-3px);
+  box-shadow: 0 10px 25px rgba(12, 69, 51, 0.08);
+}
+
+.dash-metric-card::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 4px;
+  background: var(--color-forest-primary);
+}
+
+.dash-metric-card.gold::before {
+  background: linear-gradient(90deg, #E5BE38, #F2CA47);
+}
+
+.dash-metric-card.lime::before {
+  background: linear-gradient(90deg, #0C4533, #9ACD32);
+}
+
+.dash-metric-card.yield::before {
+  background: var(--color-lime-accent);
+}
+
+.dash-metric-label {
+  font-size: 0.76rem;
+  text-transform: uppercase;
+  color: var(--color-text-muted);
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  margin-bottom: 0.5rem;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.dash-metric-val {
+  font-family: var(--font-display);
+  font-size: 1.85rem;
+  font-weight: 800;
+  color: var(--color-forest-primary);
+  line-height: 1.15;
+  margin-bottom: 0.4rem;
+}
+
+.dash-metric-change {
+  font-size: 0.78rem;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+/* Formal Analytics & Chart Box */
+.dash-analytics-split {
+  display: grid;
+  grid-template-columns: 2fr 1fr;
+  gap: 1.8rem;
+  margin-bottom: 2.2rem;
+}
+
+.dash-card-box {
+  background: #FFFFFF;
+  border: 1px solid var(--color-border);
+  border-radius: 18px;
+  padding: 2rem;
+  box-shadow: 0 4px 15px rgba(12, 69, 51, 0.03);
+}
+
+.dash-card-title {
+  font-size: 1.15rem;
+  font-weight: 700;
+  color: var(--color-forest-primary);
+  margin-bottom: 1.4rem;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+/* Formal Tables */
+.tx-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+}
+
+.tx-table {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: left;
+  font-size: 0.88rem;
+}
+
+.tx-table th {
+  padding: 1rem 1.1rem;
+  background: #F8FAF9;
+  color: var(--color-forest-primary);
+  font-weight: 700;
+  text-transform: uppercase;
+  font-size: 0.72rem;
+  letter-spacing: 0.06em;
+  border-bottom: 1.5px solid var(--color-border);
+}
+
+.tx-table td {
+  padding: 1.1rem;
+  border-bottom: 1px solid var(--color-border-subtle);
+  color: var(--color-text-body);
+}
+
+.tx-table tr:hover td {
+  background: #F8FAF9;
+}
+
+.tx-status-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.3rem 0.75rem;
+  border-radius: var(--radius-full);
+  font-size: 0.72rem;
+  font-weight: 700;
+  text-transform: uppercase;
+}
+
+.tx-status-badge.completed {
+  background: rgba(12, 133, 91, 0.1);
+  color: var(--color-success);
+  border: 1px solid rgba(12, 133, 91, 0.25);
+}
+
+.tx-status-badge.vaulted {
+  background: #FFF9E6;
+  color: #997300;
+  border: 1px solid rgba(229, 190, 56, 0.4);
+}
+
+/* Formal Staking Plan Cards in Dashboard */
+.dash-plan-card-formal {
+  border: 1.5px solid var(--color-border);
+  border-radius: 16px;
+  padding: 1.6rem;
+  background: #FFFFFF;
+  transition: all var(--transition-fast);
+  position: relative;
+}
+
+.dash-plan-card-formal:hover {
+  border-color: var(--color-forest-primary);
+  box-shadow: 0 10px 25px rgba(12, 69, 51, 0.08);
+}
+
+.dash-plan-card-formal.active-plan {
+  border: 1.5px solid var(--color-lime-accent);
+  background: #FAFDFC;
+}
+
+@media (max-width: 1200px) {
+  .dash-metrics-grid {
+    grid-template-columns: repeat(2, 1fr);
+  }
+}
+
+@media (max-width: 960px) {
+  .dashboard-container {
+    grid-template-columns: 1fr;
+  }
+  .dash-sidebar {
+    display: none;
+  }
+  .dash-content-area {
+    padding: 1.5rem;
+  }
+  .dash-analytics-split {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 600px) {
+  .dash-metrics-grid {
+    grid-template-columns: 1fr;
+  }
+}

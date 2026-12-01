@@ -1,0 +1,309 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Microsoft Outlook - Valterra Capital Vault Activation Email</title>
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+  <link href="https://fonts.googleapis.com/css2?family=Segoe+UI:wght@400;600;700&family=Inter:wght@400;600;700;800&family=JetBrains+Mono:wght@700&display=swap" rel="stylesheet">
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+    body {
+      background-color: #071E18;
+      color: #FFFFFF;
+      font-family: 'Segoe UI', sans-serif;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      min-height: 100vh;
+      padding: 20px;
+    }
+    /* Outlook Window Shell */
+    .outlook-window {
+      width: 100%;
+      max-width: 960px;
+      background: #082E22;
+      border-radius: 12px;
+      overflow: hidden;
+      box-shadow: 0 30px 80px rgba(0, 0, 0, 0.8), 0 0 1px rgba(197, 237, 69, 0.3);
+      border: 1.5px solid rgba(197, 237, 69, 0.35);
+    }
+    /* Outlook Top Bar */
+    .outlook-top-bar {
+      background: #0C4533;
+      padding: 10px 18px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      border-bottom: 1px solid rgba(197, 237, 69, 0.2);
+    }
+    .outlook-brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 600;
+      font-size: 0.95rem;
+      color: #C5ED45;
+    }
+    .window-controls {
+      display: flex;
+      gap: 12px;
+      font-size: 0.85rem;
+      opacity: 0.8;
+      color: #CBD5E1;
+    }
+    /* Outlook Ribbon & Search */
+    .outlook-ribbon {
+      background: #09261C;
+      padding: 10px 20px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+      font-size: 0.85rem;
+    }
+    .ribbon-actions {
+      display: flex;
+      gap: 16px;
+      color: #CBD5E1;
+    }
+    .ribbon-btn {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      cursor: pointer;
+    }
+    .ribbon-btn:hover {
+      color: #C5ED45;
+    }
+    /* Outlook Email Header */
+    .email-header-area {
+      padding: 24px 30px 18px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+      background: #082E22;
+    }
+    .email-subject {
+      font-size: 1.35rem;
+      font-weight: 700;
+      margin-bottom: 16px;
+      color: #FFFFFF;
+    }
+    .sender-meta {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+    }
+    .sender-avatar {
+      width: 44px;
+      height: 44px;
+      border-radius: 50%;
+      background: linear-gradient(135deg, #0C4533, #071E18);
+      border: 1.5px solid #C5ED45;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: 800;
+      font-size: 1.1rem;
+      color: #C5ED45;
+    }
+    .sender-info-text strong {
+      font-size: 0.95rem;
+      color: #FFFFFF;
+    }
+    .sender-email {
+      font-size: 0.8rem;
+      color: #94A3B8;
+    }
+    .email-date {
+      margin-left: auto;
+      font-size: 0.8rem;
+      color: #94A3B8;
+    }
+
+    /* Email Body Container (The Luxury Green HTML Template) */
+    .email-body-content {
+      padding: 36px 30px;
+      background: linear-gradient(135deg, #071E18 0%, #0C4533 50%, #052119 100%);
+      display: flex;
+      justify-content: center;
+    }
+    .luxury-email-card {
+      width: 100%;
+      max-width: 560px;
+      background: #0C4533;
+      border: 1.5px solid rgba(197, 237, 69, 0.35);
+      border-radius: 14px;
+      padding: 32px;
+      box-shadow: 0 25px 60px rgba(0, 0, 0, 0.65);
+      font-family: 'Inter', sans-serif;
+    }
+    .email-logo-bar {
+      text-align: center;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+      padding-bottom: 18px;
+      margin-bottom: 22px;
+    }
+    .email-badge {
+      display: inline-block;
+      background: rgba(197, 237, 69, 0.15);
+      border: 1px solid #C5ED45;
+      color: #C5ED45;
+      font-size: 0.72rem;
+      font-weight: 700;
+      padding: 4px 12px;
+      border-radius: 20px;
+      text-transform: uppercase;
+      letter-spacing: 1.5px;
+      margin-top: 8px;
+    }
+    .activation-instructions-card {
+      background: rgba(0, 0, 0, 0.22);
+      border-radius: 10px;
+      padding: 16px 18px;
+      margin: 18px 0;
+      border-left: 3.5px solid #C5ED45;
+      text-align: left;
+    }
+    .email-dispatch-pill {
+      background: rgba(0, 0, 0, 0.3);
+      border: 1.5px dashed rgba(197, 237, 69, 0.45);
+      border-radius: 10px;
+      padding: 12px 16px;
+      text-align: center;
+      font-size: 15px;
+      font-weight: 700;
+      color: #C5ED45;
+      word-break: break-all;
+      margin: 14px 0 18px;
+    }
+    .security-callout {
+      background: rgba(0, 0, 0, 0.18);
+      border-radius: 8px;
+      padding: 12px 14px;
+      font-size: 0.78rem;
+      color: #94A3B8;
+      line-height: 1.5;
+      margin-top: 20px;
+    }
+    .email-footer-legal {
+      margin-top: 24px;
+      padding-top: 18px;
+      border-top: 1px solid rgba(255, 255, 255, 0.08);
+      text-align: center;
+      font-size: 0.72rem;
+      color: #94A3B8;
+      line-height: 1.6;
+    }
+  </style>
+</head>
+<body>
+
+  <div class="outlook-window">
+    <!-- 1. Outlook Top Bar -->
+    <div class="outlook-top-bar">
+      <div class="outlook-brand">
+        <i class="fas fa-envelope-open-text"></i>
+        <span>Outlook • Inbox</span>
+      </div>
+      <div class="window-controls">
+        <i class="fas fa-minus"></i>
+        <i class="far fa-square"></i>
+        <i class="fas fa-xmark"></i>
+      </div>
+    </div>
+
+    <!-- 2. Outlook Action Ribbon -->
+    <div class="outlook-ribbon">
+      <div class="ribbon-actions">
+        <div class="ribbon-btn"><i class="fas fa-reply"></i> Reply</div>
+        <div class="ribbon-btn"><i class="fas fa-reply-all"></i> Reply all</div>
+        <div class="ribbon-btn"><i class="fas fa-share"></i> Forward</div>
+        <div class="ribbon-btn"><i class="fas fa-trash"></i> Delete</div>
+        <div class="ribbon-btn"><i class="fas fa-shield-halved"></i> Report Safe</div>
+      </div>
+      <div style="color:#C5ED45; font-size:0.8rem;">
+        <i class="fas fa-lock" style="color:#C5ED45;"></i> TLS 1.3 256-Bit Encrypted
+      </div>
+    </div>
+
+    <!-- 3. Outlook Email Header -->
+    <div class="email-header-area">
+      <h1 class="email-subject">Activate Your Valterra Capital Account - Email Verification</h1>
+      <div class="sender-meta">
+        <div class="sender-avatar">VC</div>
+        <div class="sender-info-text">
+          <div><strong>Valterra Capital Security Desk</strong> <span class="sender-email">&lt;compliance@valterracapitals.com&gt;</span></div>
+          <div style="font-size:0.8rem; color:#CBD5E1;">To: Valued Investor &lt;investor@valterracapitals.com&gt;</div>
+        </div>
+        <div class="email-date">Today (Just now)</div>
+      </div>
+    </div>
+
+    <!-- 4. Email Body Container with Luxurious Green Theme -->
+    <div class="email-body-content">
+      <div class="luxury-email-card">
+        
+        <div class="email-logo-bar">
+          <img src="assets/logo-white.svg" alt="Valterra Capital" style="height:36px; display:block; margin:0 auto 6px;" />
+          <div class="email-badge"><i class="fas fa-shield-halved"></i> Account Security &amp; Activation</div>
+        </div>
+
+        <div style="width:58px; height:58px; border-radius:50%; background:rgba(197,237,69,0.15); border:2px solid #C5ED45; display:flex; align-items:center; justify-content:center; margin:0 auto 14px; font-size:26px; color:#C5ED45; box-shadow:0 0 25px rgba(197,237,69,0.25);">
+          <i class="fas fa-envelope-open-text"></i>
+        </div>
+
+        <h2 style="font-size:1.35rem; font-weight:800; color:#FFFFFF; margin-bottom:12px; text-align:center;">
+          Confirm Your Email Address
+        </h2>
+
+        <p style="font-size:0.92rem; color:#E2E8F0; line-height:1.6; margin-bottom:14px; text-align:center;">
+          Dear <strong>Valued Investor</strong>,<br><br>
+          Thank you for creating an account with Valterra Capital Management AG. Please click the button below to confirm your email address and activate your account:
+        </p>
+
+        <div style="text-align:center; margin:20px 0;">
+          <a href="#confirm-email?email=investor%40valterracapitals.com" style="display:inline-block; background:#C5ED45; color:#072B20; font-weight:800; font-size:15px; text-decoration:none; padding:14px 32px; border-radius:8px; box-shadow:0 6px 20px rgba(197,237,69,0.35); letter-spacing:0.3px;">
+            Confirm Email Address
+          </a>
+        </div>
+
+        <div class="email-dispatch-pill">
+          <i class="fas fa-paper-plane" style="margin-right:8px;"></i> investor@valterracapitals.com
+        </div>
+
+        <div class="activation-instructions-card">
+          <div style="font-size:13px; font-weight:700; color:#FFFFFF; margin-bottom:8px;">
+            <i class="fas fa-circle-check" style="color:#C5ED45; margin-right:6px;"></i> How it works:
+          </div>
+          <ol style="margin:0; padding-left:18px; font-size:12.5px; color:#CBD5E1; line-height:1.65;">
+            <li>Click the green <strong>"Confirm Email Address"</strong> button above.</li>
+            <li>Your identity will be validated in real time against Swiss AML/KYC standards.</li>
+            <li>You will be directed to sign in and unlock your secure vault.</li>
+          </ol>
+        </div>
+
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; font-size:12px; color:#CBD5E1; margin-bottom:14px; padding:8px 12px; background:rgba(255,255,255,0.06); border-radius:6px;">
+          <span><i class="fas fa-clock" style="color:#C5ED45; margin-right:4px;"></i> Link active for <strong>24 hours</strong></span>
+          <span><i class="fas fa-shield-halved" style="color:#10B981; margin-right:4px;"></i> 256-Bit Cryptographic Security</span>
+        </div>
+
+        <div class="security-callout">
+          <strong style="color:#FFFFFF;"><i class="fas fa-shield-halved" style="color:#C5ED45; margin-right:4px;"></i> Security Notice:</strong><br>
+          Valterra Capital team members will never ask you for this code. If you did not register for this account, please contact our compliance desk at <a href="mailto:compliance@valterracapitals.com" style="color:#C5ED45; font-weight:600; text-decoration:none;">compliance@valterracapitals.com</a>.
+        </div>
+
+        <div class="email-footer-legal">
+          &copy; 2026 Valterra Capital Management AG. All rights reserved.<br>
+          Bahnhofstrasse 45, 8001 Zürich, Switzerland • Registered FINMA Compliance Framework
+        </div>
+
+      </div>
+    </div>
+  </div>
+
+</body>
+</html>
