@@ -310,7 +310,7 @@ export async function handleVerifyEmail({ method, authorization, body, query, en
         emailLinkVerified: true,
         emailConfirmBypassed: false,
         clearManualOverride: true,
-        status: String(profile.status || '').toLowerCase() === 'pending' ? 'active' : undefined,
+        status: ['pending', 'pending review'].includes(String(profile.status || '').trim().toLowerCase()) ? 'active' : undefined,
         fetchImpl
       });
       return {

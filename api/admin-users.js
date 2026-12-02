@@ -5,6 +5,8 @@ import {
   guardAdminUsers,
   mutatePlatformState,
   resolveSupabaseUrl,
+  listAdminUsersWithAuthSync,
+  purgeUserEverywhere,
   getUnifiedPendingQueue,
   syncUnifiedPendingQueue,
   resetUnifiedPendingQueue,
@@ -62,23 +64,11 @@ async function legacyHandler(req, res, caller) {
     }
 
     try {
-      const sbRes = await fetch(`${supabaseUrl}/rest/v1/profiles?select=*&order=created_at.desc`, {
-        headers: {
-          'apikey': serviceKey,
-          'Authorization': `Bearer ${serviceKey}`,
-          'Content-Type': 'application/json'
-        }
-      });
-
-      if (!sbRes.ok) {
-        const errText = await sbRes.text();
-        return res.status(sbRes.status).json({ success: false, error: errText });
-      }
-
-      const profiles = await sbRes.json();
+      const profiles = await listAdminUsersWithAuthSync({ url: supabaseUrl, serviceKey });
       return res.status(200).json({ success: true, users: profiles });
     } catch (err) {
-      return res.status(500).json({ success: false, error: err.message || 'Error fetching users' });
+      const status = err && err.status ? err.status : 500;
+      return res.status(status).json({ success: false, error: err.message || 'Error fetching users' });
     }
   }
 
@@ -552,7 +542,7 @@ async function legacyHandler(req, res, caller) {
     }
   }
 
-  // DELETE: Permanently delete user from Supabase Auth & Profiles (Admin Only)
+  // DELETE: Permanently purge user & all related records across Supabase Auth, tables & PLATFORM_STATE
   if (req.method === 'DELETE') {
     if (!isAuthorizedAdmin()) {
       return res.status(401).json({ success: false, error: 'Unauthorized: Administrator access required' });
@@ -570,75 +560,8 @@ async function legacyHandler(req, res, caller) {
         return res.status(400).json({ success: false, error: 'User ID or email is required for deletion' });
       }
 
-      let resolvedUserId = (id && id.length > 20) ? id : null;
-      if (!resolvedUserId && email) {
-        try {
-          const lRes = await fetch(`${supabaseUrl}/rest/v1/profiles?email=eq.${encodeURIComponent(email)}&select=id`, {
-            headers: { 'apikey': serviceKey, 'Authorization': `Bearer ${serviceKey}` }
-          });
-          if (lRes.ok) {
-            const lRows = await lRes.json();
-            if (lRows && lRows[0] && lRows[0].id) resolvedUserId = lRows[0].id;
-          }
-        } catch (lErr) {}
-      }
-
-      // 1. Delete from Supabase Auth Admin
-      if (resolvedUserId) {
-        try {
-          await fetch(`${supabaseUrl}/auth/v1/admin/users/${encodeURIComponent(resolvedUserId)}`, {
-            method: 'DELETE',
-            headers: {
-              'apikey': serviceKey,
-              'Authorization': `Bearer ${serviceKey}`
-            }
-          });
-        } catch (authErr) {
-          console.warn('Supabase auth user delete notice:', authErr);
-        }
-      }
-
-      // 2. Delete from public.profiles
-      try {
-        const pQuery = resolvedUserId ? `id=eq.${encodeURIComponent(resolvedUserId)}` : (email ? `email=eq.${encodeURIComponent(email)}` : `id=eq.${encodeURIComponent(id)}`);
-        await fetch(`${supabaseUrl}/rest/v1/profiles?${pQuery}`, {
-          method: 'DELETE',
-          headers: {
-            'apikey': serviceKey,
-            'Authorization': `Bearer ${serviceKey}`
-          }
-        });
-      } catch (pErr) {
-        console.warn('Supabase profile delete notice:', pErr);
-      }
-
-      // 3. Clean up related transactions
-      if (resolvedUserId || id) {
-        try {
-          const txTarget = resolvedUserId || id;
-          await fetch(`${supabaseUrl}/rest/v1/transactions?user_id=eq.${encodeURIComponent(txTarget)}`, {
-            method: 'DELETE',
-            headers: {
-              'apikey': serviceKey,
-              'Authorization': `Bearer ${serviceKey}`
-            }
-          });
-        } catch (txErr) {}
-      }
-
-      // 4. Update centralized database tombstone in system_wallets
-      try {
-        await mutatePlatformState({ url: supabaseUrl, serviceKey }, (current) => {
-          if (!Array.isArray(current.deletedUsers)) current.deletedUsers = [];
-          [id, id && String(id).toLowerCase(), email && email.toLowerCase()].forEach((v) => {
-            if (v && !current.deletedUsers.includes(v)) current.deletedUsers.push(v);
-          });
-        });
-      } catch (tErr) {
-        console.warn('Tombstone database update notice:', tErr);
-      }
-
-      return res.status(200).json({ success: true, deletedId: id, deletedEmail: email });
+      const purged = await purgeUserEverywhere({ url: supabaseUrl, serviceKey }, { id, email }, caller);
+      return res.status(200).json({ success: true, deletedId: purged.deletedId, deletedEmail: purged.deletedEmail });
     } catch (err) {
       return res.status(500).json({ success: false, error: err.message || 'Error deleting user' });
     }

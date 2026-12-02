@@ -5,6 +5,8 @@ import {
   guardAdminUsers,
   mutatePlatformState,
   resolveSupabaseUrl,
+  listAdminUsersWithAuthSync,
+  purgeUserEverywhere,
   getUnifiedPendingQueue,
   syncUnifiedPendingQueue,
   resetUnifiedPendingQueue,
@@ -49,31 +51,15 @@ async function legacyGet(context) {
   try {
     const supabaseUrl = resolveSupabaseUrl(context.env);
     const serviceKey = context.env?.SUPABASE_SERVICE_ROLE_KEY;
-
-    const sbRes = await fetch(`${supabaseUrl}/rest/v1/profiles?select=*&order=created_at.desc`, {
-      headers: {
-        'apikey': serviceKey,
-        'Authorization': `Bearer ${serviceKey}`,
-        'Content-Type': 'application/json'
-      }
-    });
-
-    if (!sbRes.ok) {
-      const errText = await sbRes.text();
-      return new Response(JSON.stringify({ success: false, error: errText }), {
-        status: sbRes.status,
-        headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' }
-      });
-    }
-
-    const profiles = await sbRes.json();
+    const profiles = await listAdminUsersWithAuthSync({ url: supabaseUrl, serviceKey });
     return new Response(JSON.stringify({ success: true, users: profiles }), {
       status: 200,
       headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' }
     });
   } catch (err) {
+    const status = err && err.status ? err.status : 500;
     return new Response(JSON.stringify({ success: false, error: err.message || 'Error fetching users' }), {
-      status: 500,
+      status,
       headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' }
     });
   }
@@ -372,75 +358,8 @@ async function legacyDelete(context) {
       });
     }
 
-    let resolvedUserId = (id && id.length > 20) ? id : null;
-    if (!resolvedUserId && email) {
-      try {
-        const lRes = await fetch(`${supabaseUrl}/rest/v1/profiles?email=eq.${encodeURIComponent(email)}&select=id`, {
-          headers: { 'apikey': serviceKey, 'Authorization': `Bearer ${serviceKey}` }
-        });
-        if (lRes.ok) {
-          const lRows = await lRes.json();
-          if (lRows && lRows[0] && lRows[0].id) resolvedUserId = lRows[0].id;
-        }
-      } catch (lErr) {}
-    }
-
-    // 1. Delete from Supabase Auth Admin
-    if (resolvedUserId) {
-      try {
-        await fetch(`${supabaseUrl}/auth/v1/admin/users/${encodeURIComponent(resolvedUserId)}`, {
-          method: 'DELETE',
-          headers: {
-            'apikey': serviceKey,
-            'Authorization': `Bearer ${serviceKey}`
-          }
-        });
-      } catch (authErr) {
-        console.warn('Supabase auth user delete notice:', authErr);
-      }
-    }
-
-    // 2. Delete from public.profiles
-    try {
-      const pQuery = resolvedUserId ? `id=eq.${encodeURIComponent(resolvedUserId)}` : (email ? `email=eq.${encodeURIComponent(email)}` : `id=eq.${encodeURIComponent(id)}`);
-      await fetch(`${supabaseUrl}/rest/v1/profiles?${pQuery}`, {
-        method: 'DELETE',
-        headers: {
-          'apikey': serviceKey,
-          'Authorization': `Bearer ${serviceKey}`
-        }
-      });
-    } catch (pErr) {
-      console.warn('Supabase profile delete notice:', pErr);
-    }
-
-    // 3. Clean up transactions
-    if (resolvedUserId || id) {
-      try {
-        const txTarget = resolvedUserId || id;
-        await fetch(`${supabaseUrl}/rest/v1/transactions?user_id=eq.${encodeURIComponent(txTarget)}`, {
-          method: 'DELETE',
-          headers: {
-            'apikey': serviceKey,
-            'Authorization': `Bearer ${serviceKey}`
-          }
-        });
-      } catch (txErr) {}
-    }
-
-    // 4. Update centralized database tombstone in system_wallets
-    try {
-      await mutatePlatformState({ url: supabaseUrl, serviceKey }, (current) => {
-        if (!Array.isArray(current.deletedUsers)) current.deletedUsers = [];
-        [id, id && String(id).toLowerCase(), email && email.toLowerCase()].forEach((v) => {
-          if (v && !current.deletedUsers.includes(v)) current.deletedUsers.push(v);
-        });
-      });
-    } catch (tErr) {
-      console.warn('Tombstone database update notice:', tErr);
-    }
-
-    return new Response(JSON.stringify({ success: true, deletedId: id, deletedEmail: email }), {
+    const purged = await purgeUserEverywhere({ url: supabaseUrl, serviceKey }, { id, email }, context.caller);
+    return new Response(JSON.stringify({ success: true, deletedId: purged.deletedId, deletedEmail: purged.deletedEmail }), {
       status: 200,
       headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' }
     });

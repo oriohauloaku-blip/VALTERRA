@@ -6,6 +6,8 @@ import {
   viewFor,
   authorizeAdminUsersRequest,
   mutatePlatformState,
+  listAdminUsersWithAuthSync,
+  purgeUserEverywhere,
   getServerConfig,
   HttpError
 } from '../server/core.js';
@@ -152,4 +154,144 @@ test('mutatePlatformState retries instead of overwriting a concurrent write', as
   await mutatePlatformState(cfg, (s) => applyOperation(s, { op: 'upsertDeposit', record: dep('DEP-MINE') }, alice), fakeFetch);
   const ids = JSON.parse(row.address).platformDeposits.map((d) => d.id).sort();
   assert.deepEqual(ids, ['DEP-MINE', 'DEP-OTHER']);
+});
+
+test('listAdminUsersWithAuthSync promotes confirmed emails while preserving manual/bypassed pending users', async () => {
+  const confirmedId = 'dddddddd-0000-0000-0000-000000000004';
+  const bypassedId = 'eeeeeeee-0000-0000-0000-000000000005';
+  const manualId = 'ffffffff-0000-0000-0000-000000000006';
+
+  const profiles = [
+    { id: confirmedId, email: 'confirmed@example.com', is_admin: false, is_verified: false, verification_status: 'pending', status: 'pending review' },
+    { id: bypassedId, email: 'bypassed@example.com', is_admin: false, is_verified: false, verification_status: 'pending', status: 'pending' },
+    { id: manualId, email: 'manual@example.com', is_admin: false, is_verified: false, verification_status: 'pending', status: 'pending' }
+  ];
+  const authUsers = [
+    { id: confirmedId, email: 'confirmed@example.com', email_confirmed_at: '2026-12-02T14:00:00Z', user_metadata: { email_verified: true } },
+    { id: bypassedId, email: 'bypassed@example.com', email_confirmed_at: '2026-12-02T14:00:00Z', user_metadata: { email_confirm_bypassed: true } },
+    { id: manualId, email: 'manual@example.com', email_confirmed_at: '2026-12-02T14:00:00Z', user_metadata: { manual_verification_override: 'pending' } }
+  ];
+  let platformRow = { address: JSON.stringify({ userVerifications: { [confirmedId]: false } }), updated_at: '2026-12-02T00:00:00.000Z' };
+  const patchedProfiles = [];
+
+  const fakeFetch = async (url, init = {}) => {
+    const method = (init.method || 'GET').toUpperCase();
+    const u = String(url);
+    if (u.includes('/rest/v1/profiles') && method === 'GET') {
+      return new Response(JSON.stringify(profiles.map((p) => ({ ...p }))), { status: 200 });
+    }
+    if (u.includes('/auth/v1/admin/users') && method === 'GET') {
+      return new Response(JSON.stringify({ users: authUsers }), { status: 200 });
+    }
+    if (u.includes('/rest/v1/profiles') && method === 'PATCH') {
+      const id = decodeURIComponent(/id=eq\.([^&]+)/.exec(u)[1]);
+      patchedProfiles.push({ id, body: JSON.parse(init.body) });
+      return new Response('[]', { status: 200 });
+    }
+    if (u.includes('/rest/v1/system_wallets') && method === 'GET') {
+      return new Response(JSON.stringify([platformRow]), { status: 200 });
+    }
+    if (u.includes('/rest/v1/system_wallets') && method === 'PATCH') {
+      const b = JSON.parse(init.body);
+      platformRow = { address: b.address, updated_at: b.updated_at };
+      return new Response(JSON.stringify([platformRow]), { status: 200 });
+    }
+    throw new Error(`unexpected ${method} ${u}`);
+  };
+
+  const result = await listAdminUsersWithAuthSync({ url: 'http://fake', serviceKey: 'k' }, fakeFetch);
+  const byId = Object.fromEntries(result.map((u) => [u.id, u]));
+
+  assert.equal(byId[confirmedId].is_verified, true);
+  assert.equal(byId[confirmedId].verification_status, 'verified');
+  assert.equal(byId[confirmedId].status, 'active');
+
+  assert.equal(byId[bypassedId].is_verified, false);
+  assert.equal(byId[bypassedId].verification_status, 'pending');
+  assert.equal(byId[manualId].is_verified, false);
+  assert.equal(byId[manualId].verification_status, 'pending');
+
+  assert.equal(patchedProfiles.length, 1);
+  assert.equal(patchedProfiles[0].id, confirmedId);
+  assert.equal(JSON.parse(platformRow.address).userVerifications[confirmedId], true);
+});
+
+test('tombstoning a user purges all owned deposits, withdrawals, investments, transactions, and verifications', () => {
+  const state = {};
+  applyOperation(state, { op: 'upsertDeposit', record: dep('DEP-A', { contractId: 'INV-A1' }) }, alice);
+  applyOperation(state, { op: 'upsertDeposit', record: dep('DEP-B') }, bob);
+  applyOperation(state, { op: 'upsertWithdrawal', record: dep('WD-A') }, alice);
+  applyOperation(state, { op: 'setInvestments', investments: [{ id: 'INV-A1', status: 'Pending Approval' }] }, alice);
+  applyOperation(state, { op: 'addTransaction', transaction: { txid: 'TX-A', type: 'Deposit', date: 'now' } }, alice);
+  applyOperation(state, { op: 'setVerification', userId: alice.id, email: alice.email, verified: true }, admin);
+
+  applyOperation(state, { op: 'tombstone', category: 'user', id: alice.id, email: alice.email }, admin);
+
+  assert.deepEqual(state.platformDeposits.map((d) => d.id), ['DEP-B']);
+  assert.equal(state.platformWithdrawals.length, 0);
+  assert.equal(state.userInvestments[alice.id], undefined);
+  assert.equal(state.userInvestments[alice.email], undefined);
+  assert.equal(state.userTransactions[alice.id], undefined);
+  assert.equal(state.userVerifications[alice.id], undefined);
+  assert.equal(state.deletedDeposits.includes('DEP-A'), true);
+  assert.equal(state.deletedDeposits.includes('DEP-PLAN-INVA1'), true);
+  assert.equal(state.deletedWithdrawals.includes('WD-A'), true);
+});
+
+test('purgeUserEverywhere deletes Auth, database tables, queue rows, and PLATFORM_STATE entries', async () => {
+  const deletedUrls = [];
+  let platformRow = {
+    address: JSON.stringify({
+      platformDeposits: [{ id: 'DEP-A', userId: alice.id, userEmail: alice.email }],
+      pendingDeposits: [{ id: 'DEP-A', userId: alice.id, userEmail: alice.email }],
+      platformWithdrawals: [{ id: 'WD-A', userId: alice.id, userEmail: alice.email }],
+      userInvestments: { [alice.id]: [{ id: 'INV-A' }] },
+      userTransactions: { [alice.id]: [{ txid: 'T-A' }] },
+      userVerifications: { [alice.id]: true }
+    }),
+    updated_at: '2026-12-02T00:00:00.000Z'
+  };
+
+  const fakeFetch = async (url, init = {}) => {
+    const method = (init.method || 'GET').toUpperCase();
+    const u = String(url);
+    if (method === 'DELETE') {
+      deletedUrls.push(u);
+      return new Response('', { status: 204 });
+    }
+    if (u.includes('/rest/v1/system_wallets') && method === 'GET') {
+      return new Response(JSON.stringify([platformRow]), { status: 200 });
+    }
+    if (u.includes('/rest/v1/system_wallets') && method === 'PATCH') {
+      const b = JSON.parse(init.body);
+      platformRow = { address: b.address, updated_at: b.updated_at };
+      return new Response(JSON.stringify([platformRow]), { status: 200 });
+    }
+    return new Response('[]', { status: 200 });
+  };
+
+  const res = await purgeUserEverywhere({ url: 'http://fake', serviceKey: 'k' }, { id: alice.id, email: alice.email }, admin, fakeFetch);
+  assert.equal(res.deletedId, alice.id);
+  assert.equal(res.deletedEmail, alice.email);
+
+  const requiredTargets = [
+    `/auth/v1/admin/users/${alice.id}`,
+    `/rest/v1/pending_action_queue?user_id=eq.${alice.id}`,
+    `/rest/v1/pending_action_queue?user_email=ilike.${encodeURIComponent(alice.email)}`,
+    `/rest/v1/profiles?id=eq.${alice.id}`,
+    `/rest/v1/deposits?user_id=eq.${alice.id}`,
+    `/rest/v1/investments?user_id=eq.${alice.id}`,
+    `/rest/v1/withdrawals?user_id=eq.${alice.id}`,
+    `/rest/v1/transactions?user_id=eq.${alice.id}`
+  ];
+  for (const target of requiredTargets) {
+    assert.equal(deletedUrls.some((u) => u.endsWith(target)), true, `expected DELETE ${target}`);
+  }
+
+  const finalState = JSON.parse(platformRow.address);
+  assert.equal(finalState.platformDeposits.length, 0);
+  assert.equal(finalState.platformWithdrawals.length, 0);
+  assert.equal(finalState.userInvestments[alice.id], undefined);
+  assert.equal(finalState.userVerifications[alice.id], undefined);
+  assert.equal(finalState.deletedUsers.includes(alice.id), true);
 });

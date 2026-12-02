@@ -425,6 +425,50 @@ create trigger on_auth_user_created
   after insert on auth.users
   for each row execute function public.handle_new_user();
 
+-- Synchronize Supabase Auth email confirmations directly into public.profiles
+create or replace function public.handle_auth_user_confirmed()
+returns trigger
+language plpgsql
+security definer
+set search_path = public, pg_catalog, pg_temp
+as $$
+begin
+  if old.email_confirmed_at is null
+     and new.email_confirmed_at is not null
+     and coalesce((new.raw_user_meta_data->>'email_confirm_bypassed')::boolean, false) = false
+     and coalesce(new.raw_user_meta_data->>'manual_verification_override', '') <> 'pending' then
+    update public.profiles
+    set
+      is_verified = true,
+      verification_status = 'verified',
+      status = case
+        when lower(coalesce(status, '')) in ('', 'pending', 'pending review') then 'active'
+        else status
+      end,
+      updated_at = timezone('utc'::text, now())
+    where id = new.id
+      and (
+        coalesce(is_verified, false) = false
+        or lower(coalesce(verification_status, 'pending')) = 'pending'
+        or lower(coalesce(status, '')) in ('', 'pending', 'pending review')
+      );
+  end if;
+  return new;
+exception
+  when others then
+    return new;
+end;
+$$;
+
+revoke all on function public.handle_auth_user_confirmed() from public, anon, authenticated;
+
+drop trigger if exists on_auth_user_confirmed on auth.users;
+create trigger on_auth_user_confirmed
+  after update of email_confirmed_at on auth.users
+  for each row
+  when (old.email_confirmed_at is null and new.email_confirmed_at is not null)
+  execute function public.handle_auth_user_confirmed();
+
 -- ---------------------------------------------------------------------
 -- 10. ATOMIC ADMIN RPC PROCEDURES
 -- ---------------------------------------------------------------------
@@ -685,6 +729,13 @@ create policy "Profiles insert policy"
   to authenticated
   with check (public.is_admin());
 
+drop policy if exists "Profiles delete policy" on public.profiles;
+create policy "Profiles delete policy"
+  on public.profiles
+  for delete
+  to authenticated
+  using (public.is_admin());
+
 -- 11.2 INVESTMENTS POLICIES
 drop policy if exists "Investments read policy" on public.investments;
 create policy "Investments read policy"
@@ -707,6 +758,13 @@ create policy "Investments update policy"
   to authenticated
   using (public.is_admin())
   with check (public.is_admin());
+
+drop policy if exists "Investments delete policy" on public.investments;
+create policy "Investments delete policy"
+  on public.investments
+  for delete
+  to authenticated
+  using (public.is_admin());
 
 -- 11.3 DEPOSITS POLICIES
 drop policy if exists "Deposits read policy" on public.deposits;
@@ -731,6 +789,13 @@ create policy "Deposits update policy"
   using (public.is_admin())
   with check (public.is_admin());
 
+drop policy if exists "Deposits delete policy" on public.deposits;
+create policy "Deposits delete policy"
+  on public.deposits
+  for delete
+  to authenticated
+  using (public.is_admin());
+
 -- 11.4 WITHDRAWALS POLICIES
 drop policy if exists "Withdrawals read policy" on public.withdrawals;
 create policy "Withdrawals read policy"
@@ -754,6 +819,13 @@ create policy "Withdrawals update policy"
   using (public.is_admin())
   with check (public.is_admin());
 
+drop policy if exists "Withdrawals delete policy" on public.withdrawals;
+create policy "Withdrawals delete policy"
+  on public.withdrawals
+  for delete
+  to authenticated
+  using (public.is_admin());
+
 -- 11.5 TRANSACTIONS POLICIES
 drop policy if exists "Transactions read policy" on public.transactions;
 create policy "Transactions read policy"
@@ -776,6 +848,13 @@ create policy "Transactions update policy"
   to authenticated
   using (public.is_admin())
   with check (public.is_admin());
+
+drop policy if exists "Transactions delete policy" on public.transactions;
+create policy "Transactions delete policy"
+  on public.transactions
+  for delete
+  to authenticated
+  using (public.is_admin());
 
 -- 11.6 SYSTEM WALLETS POLICIES
 drop policy if exists "System wallets read policy" on public.system_wallets;
@@ -876,6 +955,27 @@ where lower(email) in (
   'admin@valterra.capital'
 );
 
+-- Backfill profiles whose Supabase Auth email is already confirmed
+update public.profiles p
+set
+  is_verified = true,
+  verification_status = 'verified',
+  status = case
+    when lower(coalesce(p.status, '')) in ('', 'pending', 'pending review') then 'active'
+    else p.status
+  end,
+  updated_at = timezone('utc'::text, now())
+from auth.users u
+where u.id = p.id
+  and u.email_confirmed_at is not null
+  and coalesce((u.raw_user_meta_data->>'email_confirm_bypassed')::boolean, false) = false
+  and coalesce(u.raw_user_meta_data->>'manual_verification_override', '') <> 'pending'
+  and (
+    coalesce(p.is_verified, false) = false
+    or lower(coalesce(p.verification_status, 'pending')) = 'pending'
+    or lower(coalesce(p.status, '')) in ('', 'pending', 'pending review')
+  );
+
 -- Seed Marcus Aurelius into public.profiles & sample withdrawal only if the auth user already exists
 do $$
 begin
@@ -972,7 +1072,7 @@ create policy "Sync signals read policy"
   using (true);
 
 revoke insert, update, delete, truncate on public.sync_signals from anon, authenticated;
-grant select on public.sync_signals to anon, authenticated;
+grant select on public.sync_signals to anon, authenticated, service_role;
 
 insert into public.sync_signals (scope) values ('platform'), ('profiles'), ('wallets')
 on conflict (scope) do nothing;

@@ -381,6 +381,34 @@ function readKeyed(map, userId, email) {
   return undefined;
 }
 
+function stripKeyedOwner(map, ownerKeys) {
+  if (!map || typeof map !== 'object') return;
+  for (const k of Object.keys(map)) {
+    if (ownerKeys.has(k) || ownerKeys.has(lower(k))) {
+      delete map[k];
+    }
+  }
+}
+
+function purgePendingContracts(state, contractId, synthId) {
+  if (!state.userInvestments || typeof state.userInvestments !== 'object') return;
+  const suffix = synthId && String(synthId).startsWith('DEP-PLAN-')
+    ? String(synthId).slice('DEP-PLAN-'.length)
+    : '';
+  Object.keys(state.userInvestments).forEach((k) => {
+    if (!Array.isArray(state.userInvestments[k])) return;
+    state.userInvestments[k] = state.userInvestments[k].filter((inv) => {
+      if (!inv) return false;
+      const st = lower(inv.status);
+      const isPending = st === 'pending approval' || st === 'pending' || st === 'pending verification';
+      if (!isPending) return true;
+      if (contractId && inv.id === contractId) return false;
+      if (suffix && String(inv.id || '').replace(/[^A-Za-z0-9]/g, '') === suffix) return false;
+      return true;
+    });
+  });
+}
+
 function txKey(tx) {
   return [tx && tx.txid, tx && tx.type, tx && tx.date].join('|');
 }
@@ -462,8 +490,42 @@ export function applyOperation(state, op, caller) {
       ids.forEach((v) => {
         if (v && !list.includes(v)) list.push(v);
       });
-      if (LISTS[category] && op.id) {
+      if (category === 'user') {
+        const ownerKeys = new Set([op.id, lower(op.id), lower(op.email)].filter(Boolean));
+        stripKeyedOwner(state.userInvestments, ownerKeys);
+        stripKeyedOwner(state.userTransactions, ownerKeys);
+        stripKeyedOwner(state.userVerifications, ownerKeys);
+        ['deposit', 'withdrawal'].forEach((kind) => {
+          const tomb = tombstoneList(state, kind);
+          const kept = [];
+          for (const rec of getList(state, kind)) {
+            if (!rec) continue;
+            const matchesOwner = Boolean(
+              (rec.userId && (ownerKeys.has(rec.userId) || ownerKeys.has(lower(rec.userId)))) ||
+              (rec.userEmail && ownerKeys.has(lower(rec.userEmail)))
+            );
+            if (matchesOwner) {
+              if (rec.id && !tomb.includes(rec.id)) tomb.push(rec.id);
+              if (rec.contractId) {
+                const synthId = `DEP-PLAN-${String(rec.contractId).replace(/[^A-Za-z0-9]/g, '')}`;
+                if (!tomb.includes(synthId)) tomb.push(synthId);
+              }
+            } else {
+              kept.push(rec);
+            }
+          }
+          setList(state, kind, kept);
+        });
+      } else if (LISTS[category] && op.id) {
+        const removed = getList(state, category).find((r) => r && r.id === op.id) || null;
         setList(state, category, getList(state, category).filter((r) => r && r.id !== op.id));
+        if (category === 'deposit') {
+          if (removed && removed.contractId) {
+            const synthId = `DEP-PLAN-${String(removed.contractId).replace(/[^A-Za-z0-9]/g, '')}`;
+            if (!list.includes(synthId)) list.push(synthId);
+          }
+          purgePendingContracts(state, removed && removed.contractId, op.id);
+        }
       }
       return { ok: true };
     }
@@ -888,10 +950,18 @@ export async function resetUnifiedPendingQueue(cfg, fetchImpl = fetch) {
   } catch (e) {}
 }
 
-/** Delete and tombstone a queue item across both pending_action_queue and PLATFORM_STATE. */
+/** Delete and tombstone a queue item across pending_action_queue, withdrawals, and PLATFORM_STATE. */
 export async function deleteUnifiedQueueItem(cfg, targetId, caller, fetchImpl = fetch) {
   if (!targetId) return;
   await deletePendingQueueRow(cfg, targetId, fetchImpl);
+  if (String(targetId).startsWith('WD')) {
+    try {
+      await fetchImpl(
+        `${cfg.url}/rest/v1/withdrawals?withdrawal_ref=eq.${encodeURIComponent(targetId)}`,
+        { method: 'DELETE', headers: serviceHeaders(cfg) }
+      );
+    } catch (e) {}
+  }
   try {
     await mutatePlatformState(cfg, (current) => {
       const adminCaller = caller || { id: 'admin', email: '', isAdmin: true };
@@ -904,25 +974,122 @@ export async function deleteUnifiedQueueItem(cfg, targetId, caller, fetchImpl = 
       if (inDep || !String(targetId).startsWith('WD')) {
         applyOperation(current, { op: 'tombstone', category: 'deposit', id: targetId }, adminCaller);
       }
-      if (targetDep && targetDep.contractId) {
-        const synthId = `DEP-PLAN-${String(targetDep.contractId).replace(/[^A-Za-z0-9]/g, '')}`;
-        applyOperation(current, { op: 'tombstone', category: 'deposit', id: synthId }, adminCaller);
+    }, fetchImpl);
+  } catch (e) {}
+}
+
+/**
+ * Permanently purge an investor's Auth account, profile, cascading ledger rows,
+ * pending_action_queue items, and PLATFORM_STATE entries + tombstones.
+ */
+export async function purgeUserEverywhere(cfg, { id, email }, caller, fetchImpl = fetch) {
+  const cleanId = id ? String(id).trim() : '';
+  let cleanEmail = email ? lower(email) : '';
+  let resolvedUserId = cleanId.length > 20 ? cleanId : '';
+
+  if ((!resolvedUserId || !cleanEmail) && (cleanEmail || resolvedUserId)) {
+    try {
+      const filter = resolvedUserId
+        ? `id=eq.${encodeURIComponent(resolvedUserId)}`
+        : `email=ilike.${encodeURIComponent(cleanEmail)}`;
+      const pRes = await fetchImpl(`${cfg.url}/rest/v1/profiles?${filter}&select=id,email`, {
+        headers: serviceHeaders(cfg)
+      });
+      if (pRes.ok) {
+        const rows = await pRes.json().catch(() => []);
+        if (Array.isArray(rows) && rows[0]) {
+          if (!resolvedUserId && rows[0].id) resolvedUserId = String(rows[0].id);
+          if (!cleanEmail && rows[0].email) cleanEmail = lower(rows[0].email);
+        }
       }
-      if (current.userInvestments && typeof current.userInvestments === 'object') {
-        const matchSuffix = String(targetId).startsWith('DEP-PLAN-') ? String(targetId).slice('DEP-PLAN-'.length) : '';
-        Object.keys(current.userInvestments).forEach((k) => {
-          if (Array.isArray(current.userInvestments[k])) {
-            current.userInvestments[k] = current.userInvestments[k].filter((inv) => {
-              if (!inv || !isPendingContract(inv)) return true;
-              if (targetDep && targetDep.contractId && inv.id === targetDep.contractId) return false;
-              if (matchSuffix && String(inv.id || '').replace(/[^A-Za-z0-9]/g, '') === matchSuffix) return false;
-              return true;
-            });
-          }
-        });
+    } catch (e) {}
+  }
+
+  if (!resolvedUserId && cleanEmail) {
+    try {
+      const aRes = await fetchImpl(`${cfg.url}/auth/v1/admin/users?per_page=1000`, {
+        headers: serviceHeaders(cfg)
+      });
+      if (aRes.ok) {
+        const aData = await aRes.json().catch(() => null);
+        const hit = Array.isArray(aData?.users)
+          ? aData.users.find((u) => lower(u?.email) === cleanEmail)
+          : null;
+        if (hit && hit.id) resolvedUserId = String(hit.id);
+      }
+    } catch (e) {}
+  }
+
+  const deletions = [];
+  if (resolvedUserId) {
+    deletions.push(
+      fetchImpl(`${cfg.url}/auth/v1/admin/users/${encodeURIComponent(resolvedUserId)}`, {
+        method: 'DELETE',
+        headers: serviceHeaders(cfg)
+      }).catch(() => {}),
+      fetchImpl(`${cfg.url}/rest/v1/pending_action_queue?user_id=eq.${encodeURIComponent(resolvedUserId)}`, {
+        method: 'DELETE',
+        headers: serviceHeaders(cfg)
+      }).catch(() => {}),
+      fetchImpl(`${cfg.url}/rest/v1/deposits?user_id=eq.${encodeURIComponent(resolvedUserId)}`, {
+        method: 'DELETE',
+        headers: serviceHeaders(cfg)
+      }).catch(() => {}),
+      fetchImpl(`${cfg.url}/rest/v1/investments?user_id=eq.${encodeURIComponent(resolvedUserId)}`, {
+        method: 'DELETE',
+        headers: serviceHeaders(cfg)
+      }).catch(() => {}),
+      fetchImpl(`${cfg.url}/rest/v1/withdrawals?user_id=eq.${encodeURIComponent(resolvedUserId)}`, {
+        method: 'DELETE',
+        headers: serviceHeaders(cfg)
+      }).catch(() => {}),
+      fetchImpl(`${cfg.url}/rest/v1/transactions?user_id=eq.${encodeURIComponent(resolvedUserId)}`, {
+        method: 'DELETE',
+        headers: serviceHeaders(cfg)
+      }).catch(() => {}),
+      fetchImpl(`${cfg.url}/rest/v1/profiles?id=eq.${encodeURIComponent(resolvedUserId)}`, {
+        method: 'DELETE',
+        headers: serviceHeaders(cfg)
+      }).catch(() => {})
+    );
+  }
+  if (cleanEmail) {
+    deletions.push(
+      fetchImpl(`${cfg.url}/rest/v1/pending_action_queue?user_email=ilike.${encodeURIComponent(cleanEmail)}`, {
+        method: 'DELETE',
+        headers: serviceHeaders(cfg)
+      }).catch(() => {}),
+      fetchImpl(`${cfg.url}/rest/v1/withdrawals?user_email=ilike.${encodeURIComponent(cleanEmail)}`, {
+        method: 'DELETE',
+        headers: serviceHeaders(cfg)
+      }).catch(() => {}),
+      fetchImpl(`${cfg.url}/rest/v1/profiles?email=ilike.${encodeURIComponent(cleanEmail)}`, {
+        method: 'DELETE',
+        headers: serviceHeaders(cfg)
+      }).catch(() => {})
+    );
+  }
+  await Promise.all(deletions);
+
+  try {
+    const adminCaller = caller || { id: 'admin', email: '', isAdmin: true };
+    await mutatePlatformState(cfg, (current) => {
+      applyOperation(
+        current,
+        { op: 'tombstone', category: 'user', id: resolvedUserId || cleanId, email: cleanEmail },
+        adminCaller
+      );
+      if (cleanId && resolvedUserId && cleanId !== resolvedUserId) {
+        applyOperation(
+          current,
+          { op: 'tombstone', category: 'user', id: cleanId, email: cleanEmail },
+          adminCaller
+        );
       }
     }, fetchImpl);
   } catch (e) {}
+
+  return { deletedId: resolvedUserId || cleanId || null, deletedEmail: cleanEmail || null };
 }
 
 // --------------------------------------------------------------------------
@@ -960,6 +1127,112 @@ export async function handlePlatformState({ method, authorization, body, env, fe
     const status = err instanceof HttpError ? err.status : 500;
     return { status, body: { success: false, error: err.message || 'Internal error' } };
   }
+}
+
+/**
+ * Fetch all profiles for the Admin Console and reconcile any Supabase Auth
+ * email-confirmed accounts whose public.profiles row is still marked pending.
+ */
+export async function listAdminUsersWithAuthSync(cfg, fetchImpl = fetch) {
+  const sbRes = await fetchImpl(`${cfg.url}/rest/v1/profiles?select=*&order=created_at.desc`, {
+    headers: serviceHeaders(cfg)
+  });
+  if (!sbRes.ok) {
+    throw new HttpError(sbRes.status, await sbRes.text());
+  }
+  const profiles = await sbRes.json();
+  if (!Array.isArray(profiles) || profiles.length === 0) {
+    return Array.isArray(profiles) ? profiles : [];
+  }
+
+  const authById = new Map();
+  try {
+    const authRes = await fetchImpl(`${cfg.url}/auth/v1/admin/users?per_page=1000`, {
+      headers: serviceHeaders(cfg)
+    });
+    if (authRes.ok) {
+      const authData = await authRes.json().catch(() => null);
+      const authUsers = Array.isArray(authData?.users) ? authData.users : [];
+      authUsers.forEach((u) => {
+        if (u && u.id) authById.set(u.id, u);
+      });
+    }
+  } catch (e) {}
+
+  const toHeal = [];
+  for (const p of profiles) {
+    if (!p || p.is_admin === true) continue;
+    const authUser = authById.get(p.id);
+    const meta = (authUser && authUser.user_metadata) || {};
+    const manualPending = meta.manual_verification_override === 'pending';
+    const bypassPending = meta.email_confirm_bypassed === true;
+    const confirmedByLink = meta.email_link_verified === true;
+    const confirmedByProvider = Boolean(
+      authUser &&
+      (authUser.email_confirmed_at || authUser.confirmed_at) &&
+      !bypassPending &&
+      !manualPending
+    );
+    const shouldBeVerified = Boolean((confirmedByLink && !manualPending) || confirmedByProvider);
+
+    const statusLower = String(p.status || '').trim().toLowerCase();
+    const isAlreadyVerified = p.is_verified === true && String(p.verification_status || '').toLowerCase() !== 'pending';
+    const needsStatusActive = isAlreadyVerified && ['pending', 'pending review', ''].includes(statusLower);
+    const needsVerifyHeal = shouldBeVerified && (
+      p.is_verified !== true ||
+      String(p.verification_status || '').toLowerCase() === 'pending' ||
+      ['pending', 'pending review', ''].includes(statusLower)
+    );
+
+    if (needsVerifyHeal || needsStatusActive) {
+      p.is_verified = true;
+      p.verification_status = 'verified';
+      const patch = {
+        is_verified: true,
+        verification_status: 'verified',
+        updated_at: new Date().toISOString()
+      };
+      if (['', 'pending', 'pending review'].includes(statusLower)) {
+        p.status = 'active';
+        patch.status = 'active';
+      }
+      toHeal.push({ id: p.id, email: p.email || authUser?.email || '', patch });
+    }
+  }
+
+  if (toHeal.length > 0) {
+    await Promise.all(
+      toHeal.map((item) =>
+        fetchImpl(`${cfg.url}/rest/v1/profiles?id=eq.${encodeURIComponent(item.id)}`, {
+          method: 'PATCH',
+          headers: serviceHeaders(cfg),
+          body: JSON.stringify(item.patch)
+        }).catch(() => {})
+      )
+    );
+    try {
+      await mutatePlatformState(
+        cfg,
+        (current) => {
+          if (!current.userVerifications || typeof current.userVerifications !== 'object') {
+            current.userVerifications = {};
+          }
+          for (const item of toHeal) {
+            if (item.id) {
+              current.userVerifications[item.id] = true;
+              current.userVerifications[String(item.id).toLowerCase()] = true;
+            }
+            if (item.email) {
+              current.userVerifications[String(item.email).trim().toLowerCase()] = true;
+            }
+          }
+        },
+        fetchImpl
+      );
+    } catch (e) {}
+  }
+
+  return profiles;
 }
 
 /**

@@ -48,6 +48,35 @@
     });
   };
 
+  // Persist admin profile changes via /api/admin-users with direct Supabase RLS fallback
+  async function persistAdminProfilePatch(userId, apiPayload, rlsPayload) {
+    let apiOk = false;
+    try {
+      if (window.valterraApi) {
+        const res = await window.valterraApi('/api/admin-users', {
+          method: 'PATCH',
+          body: apiPayload
+        });
+        apiOk = Boolean(res && res.ok);
+      }
+    } catch (e) {}
+
+    if (!apiOk && window.isSupabaseConfigured && window.isSupabaseConfigured()) {
+      try {
+        const sb = window.getSupabaseClient ? window.getSupabaseClient() : null;
+        const hasToken = window.getSupabaseAccessToken ? Boolean(await window.getSupabaseAccessToken(false)) : false;
+        if (sb && hasToken && userId && String(userId).length > 20) {
+          const rlsUpdate = Object.assign({ updated_at: new Date().toISOString() }, rlsPayload || {});
+          const { error } = await sb.from('profiles').update(rlsUpdate).eq('id', userId);
+          if (error) console.warn('Supabase profile RLS fallback notice:', error.message);
+        }
+      } catch (rlsErr) {
+        console.warn('Supabase profile RLS fallback error:', rlsErr);
+      }
+    }
+    return apiOk;
+  }
+
   const getUserInvestmentsMap = () => userInvestmentsCache;
 
   const getStoredUserInvestments = (idOrEmail) => {
@@ -304,14 +333,31 @@
 
   // Admin console pull. Investors use refreshInvestorFromServer (auth-dashboard.js).
   // Returns the full server state, or null when it could not be read.
-  const syncPlatformTombstoneFromSupabase = async () => {
+  const syncPlatformTombstoneFromSupabase = async (isVerifiedAdmin) => {
     try {
-      if (!window.valterraPlatform) return null;
-      await flushSyncOutbox();
-      const data = await window.valterraPlatform.get();
-      if (data && data.success && data.role === 'admin') {
-        applyServerPlatformState(data.state);
-        return data.state || {};
+      if (window.valterraPlatform) {
+        await flushSyncOutbox();
+        const data = await window.valterraPlatform.get();
+        if (data && data.success && data.role === 'admin') {
+          applyServerPlatformState(data.state);
+          return data.state || {};
+        }
+      }
+      // Fallback for verified Supabase admins when serverless /api/platform-state is unavailable or misconfigured
+      if (isVerifiedAdmin && window.getSupabaseClient) {
+        const sb = window.getSupabaseClient();
+        if (sb) {
+          const { data: row, error } = await sb
+            .from('system_wallets')
+            .select('address')
+            .eq('symbol', 'PLATFORM_STATE')
+            .maybeSingle();
+          if (!error && row && row.address) {
+            const parsed = JSON.parse(row.address || '{}') || {};
+            applyServerPlatformState(parsed);
+            return parsed;
+          }
+        }
       }
     } catch (e) {
       console.warn('Platform state sync notice:', e);
@@ -460,7 +506,78 @@
     if (sb) {
       try {
         await sb.from('pending_action_queue').delete().eq('id', id);
+        if (String(id).startsWith('WD')) {
+          await sb.from('withdrawals').delete().eq('withdrawal_ref', id);
+        }
       } catch (e) {}
+    }
+  };
+
+  // Fallback for verified Supabase admins to update PLATFORM_STATE directly when /api/platform-state is unavailable
+  const mutatePlatformStateRlsFallback = async (mutator) => {
+    try {
+      const sb = window.getSupabaseClient ? window.getSupabaseClient() : null;
+      const currentAdmin = window.sbGetCurrentUser ? await window.sbGetCurrentUser() : null;
+      if (!sb || !currentAdmin || !currentAdmin.profile || currentAdmin.profile.is_admin !== true) return false;
+      const { data: row, error } = await sb
+        .from('system_wallets')
+        .select('address')
+        .eq('symbol', 'PLATFORM_STATE')
+        .maybeSingle();
+      if (error || !row) return false;
+      const parsed = JSON.parse(row.address || '{}') || {};
+      mutator(parsed);
+      const { error: upErr } = await sb
+        .from('system_wallets')
+        .update({ address: JSON.stringify(parsed), updated_at: new Date().toISOString() })
+        .eq('symbol', 'PLATFORM_STATE');
+      return !upErr;
+    } catch (e) {
+      return false;
+    }
+  };
+
+  const applyLocalTombstoneToState = (state, category, id, email) => {
+    const key = category === 'user' ? 'deletedUsers' : (category === 'withdrawal' ? 'deletedWithdrawals' : 'deletedDeposits');
+    if (!Array.isArray(state[key])) state[key] = [];
+    const lowerEmail = email ? String(email).trim().toLowerCase() : '';
+    const lowerId = id ? String(id).trim().toLowerCase() : '';
+    [id, lowerId, category === 'user' ? lowerEmail : ''].forEach(v => {
+      if (v && !state[key].includes(v)) state[key].push(v);
+    });
+
+    if (category === 'user') {
+      const ownerKeys = new Set([id, lowerId, lowerEmail].filter(Boolean));
+      ['userInvestments', 'userTransactions', 'userVerifications'].forEach(mapName => {
+        const map = state[mapName];
+        if (!map || typeof map !== 'object') return;
+        Object.keys(map).forEach(k => {
+          if (ownerKeys.has(k) || ownerKeys.has(String(k).toLowerCase())) delete map[k];
+        });
+      });
+      [['platformDeposits', 'pendingDeposits', 'deletedDeposits'], ['platformWithdrawals', 'pendingWithdrawals', 'deletedWithdrawals']].forEach(([pKey, sKey, tKey]) => {
+        if (!Array.isArray(state[tKey])) state[tKey] = [];
+        const src = Array.isArray(state[pKey]) ? state[pKey] : (Array.isArray(state[sKey]) ? state[sKey] : []);
+        const kept = [];
+        src.forEach(r => {
+          if (!r) return;
+          const uid = r.userId ? String(r.userId).toLowerCase() : '';
+          const uem = r.userEmail ? String(r.userEmail).trim().toLowerCase() : '';
+          if (ownerKeys.has(r.userId) || ownerKeys.has(uid) || ownerKeys.has(uem)) {
+            if (r.id && !state[tKey].includes(r.id)) state[tKey].push(r.id);
+          } else {
+            kept.push(r);
+          }
+        });
+        state[pKey] = kept;
+        state[sKey] = kept;
+      });
+    } else if (id) {
+      const [pKey, sKey] = category === 'withdrawal' ? ['platformWithdrawals', 'pendingWithdrawals'] : ['platformDeposits', 'pendingDeposits'];
+      const src = Array.isArray(state[pKey]) ? state[pKey] : (Array.isArray(state[sKey]) ? state[sKey] : []);
+      const kept = src.filter(r => r && r.id !== id);
+      state[pKey] = kept;
+      state[sKey] = kept;
     }
   };
 
@@ -469,8 +586,13 @@
       if ((category === 'deposit' || category === 'withdrawal') && id) {
         markSent(category, id);
       }
+      let apiApplied = false;
       if (window.valterraPlatform) {
-        await window.valterraPlatform.apply({ op: 'tombstone', category, id: id || '', email: email || '' });
+        const res = await applyPlatformSerialized({ op: 'tombstone', category, id: id || '', email: email || '' });
+        apiApplied = Boolean(res && res.success);
+      }
+      if (!apiApplied) {
+        await mutatePlatformStateRlsFallback(state => applyLocalTombstoneToState(state, category, id, email));
       }
       if ((category === 'deposit' || category === 'withdrawal') && id) {
         await deleteFromPendingQueueTable(id);
@@ -480,55 +602,100 @@
     }
   };
 
-  // Send ONE changed deposit or withdrawal to the server. Never upload a whole
-  // local list: another device's list is different, and that would erase records.
-  const pushPendingTransactionsToSupabase = async (kind, record, opts) => {
-    if (!record || !record.id) return;
-    const queue = kind === 'withdrawal' ? 'withdrawal' : 'deposit';
-    const op = queue === 'withdrawal' ? 'upsertWithdrawal' : 'upsertDeposit';
-    if (window.valterraPlatform) {
-      markQueued(queue, record.id);
-      const res = await applyPlatformSerialized({ op, record });
-      if (isFinalAnswer(res)) markSent(queue, record.id);
-    }
-    await syncSingleItemToPendingQueue(queue, record);
-    if ((!opts || !opts.silentBroadcast) && window.valterraBroadcast) {
-      window.valterraBroadcast('action_queue_updated', { id: record.id, synced: true });
-    }
-  };
-
   const INITIAL_SEED_DELETED_DEPOSITS = ['DEP-8841-BTC', 'DEP-9042-USDT', 'DEP-9183-ETH', 'DEP-7721-BTC'];
   const INITIAL_SEED_DELETED_WITHDRAWALS = ['WD-7712-USDT', 'WD-6641-BTC', 'WD-5510-USDT'];
   let deletedDepositsCache = [...INITIAL_SEED_DELETED_DEPOSITS];
   let deletedWithdrawalsCache = [...INITIAL_SEED_DELETED_WITHDRAWALS];
 
-  const addDeletedUserId = (id, email) => {
+  const isRecordOwnedByDeletedUser = (r) => {
+    if (!r) return false;
+    const deleted = getDeletedUserIds();
+    const uid = r.userId ? String(r.userId) : '';
+    const uem = r.userEmail ? String(r.userEmail).trim().toLowerCase() : '';
+    return Boolean(
+      (uid && (deleted.includes(uid) || deleted.includes(uid.toLowerCase()))) ||
+      (uem && deleted.includes(uem))
+    );
+  };
+
+  const purgeUserFromLocalCaches = (id, email) => {
+    const cleanId = id ? String(id) : '';
+    const lowerId = cleanId.toLowerCase();
+    const lowerEmail = email ? String(email).trim().toLowerCase() : '';
+    [cleanId, lowerId, lowerEmail].filter(Boolean).forEach(k => {
+      if (!deletedUsersCache.includes(k)) deletedUsersCache.push(k);
+      delete userVerificationsCache[k];
+      delete userInvestmentsCache[k];
+    });
+    if (window.valterraAdmin) {
+      const owns = (r) => Boolean(
+        r && (
+          (r.userId && (r.userId === cleanId || String(r.userId).toLowerCase() === lowerId)) ||
+          (r.userEmail && lowerEmail && String(r.userEmail).trim().toLowerCase() === lowerEmail)
+        )
+      );
+      if (Array.isArray(window.valterraAdmin.deposits)) {
+        window.valterraAdmin.deposits = window.valterraAdmin.deposits.filter(d => {
+          if (owns(d)) {
+            if (d.id) {
+              markSent('deposit', d.id);
+              if (!deletedDepositsCache.includes(d.id)) deletedDepositsCache.push(d.id);
+            }
+            return false;
+          }
+          return true;
+        });
+      }
+      if (Array.isArray(window.valterraAdmin.withdrawals)) {
+        window.valterraAdmin.withdrawals = window.valterraAdmin.withdrawals.filter(w => {
+          if (owns(w)) {
+            if (w.id) {
+              markSent('withdrawal', w.id);
+              if (!deletedWithdrawalsCache.includes(w.id)) deletedWithdrawalsCache.push(w.id);
+            }
+            return false;
+          }
+          return true;
+        });
+      }
+    }
+  };
+
+  const addDeletedUserId = (id, email, opts) => {
     try {
-      if (id && !deletedUsersCache.includes(id)) deletedUsersCache.push(id);
-      if (email && !deletedUsersCache.includes(email.toLowerCase())) deletedUsersCache.push(email.toLowerCase());
+      purgeUserFromLocalCaches(id, email);
       if (window.valterraBroadcast) {
         window.valterraBroadcast('account_deleted', { id, email, timestamp: Date.now() });
       }
-      pushDeletedRecordToSupabase('user', id, email);
+      if (!opts || !opts.skipServer) {
+        return pushDeletedRecordToSupabase('user', id, email);
+      }
     } catch (e) {}
+    return Promise.resolve();
   };
 
   const getDeletedDepositIds = () => deletedDepositsCache;
 
-  const addDeletedDepositId = (id) => {
+  const addDeletedDepositId = (id, opts) => {
     try {
       if (id && !deletedDepositsCache.includes(id)) deletedDepositsCache.push(id);
-      pushDeletedRecordToSupabase('deposit', id);
+      if (!opts || !opts.skipServer) {
+        return pushDeletedRecordToSupabase('deposit', id);
+      }
     } catch (e) {}
+    return Promise.resolve();
   };
 
   const getDeletedWithdrawalIds = () => deletedWithdrawalsCache;
 
-  const addDeletedWithdrawalId = (id) => {
+  const addDeletedWithdrawalId = (id, opts) => {
     try {
       if (id && !deletedWithdrawalsCache.includes(id)) deletedWithdrawalsCache.push(id);
-      pushDeletedRecordToSupabase('withdrawal', id);
+      if (!opts || !opts.skipServer) {
+        return pushDeletedRecordToSupabase('withdrawal', id);
+      }
     } catch (e) {}
+    return Promise.resolve();
   };
 
   // Seed Deposits DB (Initial operational state; synced with Supabase PLATFORM_STATE)
@@ -975,7 +1142,7 @@
     getAllDeposits() {
       const deletedIds = getDeletedDepositIds();
       const list = Array.isArray(this.deposits) ? this.deposits : (useSampleData() ? DEFAULT_DEPOSITS_DB : []);
-      return list.filter(d => d && d.id && !deletedIds.includes(d.id));
+      return list.filter(d => d && d.id && !deletedIds.includes(d.id) && !isRecordOwnedByDeletedUser(d));
     }
 
     saveDeposits(list) {
@@ -985,7 +1152,7 @@
     getAllWithdrawals() {
       const deletedIds = getDeletedWithdrawalIds();
       const list = Array.isArray(this.withdrawals) ? this.withdrawals : (useSampleData() ? DEFAULT_WITHDRAWALS_DB : []);
-      return list.filter(w => w && w.id && !deletedIds.includes(w.id));
+      return list.filter(w => w && w.id && !deletedIds.includes(w.id) && !isRecordOwnedByDeletedUser(w));
     }
 
     saveWithdrawals(list) {
@@ -1091,7 +1258,7 @@
 
             if (isDepOrInv && !isWd) {
               if (deletedDepIds.has(customId)) return;
-              deps.push({
+              const rec = {
                 id: customId,
                 contractId: contractId || null,
                 userId: item.user_id || 'CLIENT',
@@ -1106,10 +1273,11 @@
                 fundingMethod: fundingMethod,
                 status: statusStr,
                 date: item.created_at ? new Date(item.created_at).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) : 'Today'
-              });
+              };
+              if (!isRecordOwnedByDeletedUser(rec)) deps.push(rec);
             } else if (isWd) {
               if (deletedWdIds.has(customId)) return;
-              wds.push({
+              const rec = {
                 id: customId,
                 userId: item.user_id || 'CLIENT',
                 userName: userName,
@@ -1121,7 +1289,8 @@
                 destination: item.dest_address || '',
                 status: statusStr,
                 date: item.created_at ? new Date(item.created_at).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) : 'Today'
-              });
+              };
+              if (!isRecordOwnedByDeletedUser(rec)) wds.push(rec);
             }
           });
 
@@ -1588,13 +1757,20 @@
         if (!supabaseAttempted && window.ensureAdminSupabaseSession) {
           hasSupabaseSession = await window.ensureAdminSupabaseSession(email, pass);
         } else if (window.getSupabaseAccessToken) {
-          hasSupabaseSession = Boolean(await window.getSupabaseAccessToken(false));
+          // Do not reuse a leftover non-admin investor session when admin Supabase login failed
+          const curUser = window.sbGetCurrentUser ? await window.sbGetCurrentUser().catch(() => null) : null;
+          const curIsAdmin = Boolean(curUser && curUser.profile && (curUser.profile.is_admin || isMasterEmail && String(curUser.user?.email || '').toLowerCase() === email));
+          if (curUser && !curIsAdmin && window.sbSignOut) {
+            await window.sbSignOut().catch(() => {});
+          }
+          hasSupabaseSession = Boolean(curIsAdmin && await window.getSupabaseAccessToken(false));
           if (!hasSupabaseSession && window.showToast) {
-            window.showToast('Console opened, but live database changes need your Supabase admin account (same email and password).', 'warning');
+            window.showToast('Console opened offline: create this admin user in Supabase Authentication -> Users so live database sync can authenticate.', 'warning');
           }
         }
       }
 
+      if (window.valterraLiveSync && window.valterraLiveSync.ensure) window.valterraLiveSync.ensure();
       if (hasSupabaseSession && window.syncAdminFromSupabase) {
         await window.syncAdminFromSupabase().catch(() => {});
       }
@@ -1827,6 +2003,7 @@
     }
   };
 
+  let warnedServerKeyMismatch = false;
   const runAdminSync = async function() {
     if (!window.isSupabaseConfigured || !window.isSupabaseConfigured()) return;
     const sb = window.getSupabaseClient ? window.getSupabaseClient() : null;
@@ -1841,8 +2018,15 @@
         return;
       }
 
+      // Check whether the signed-in Supabase account is a live admin in profiles (used for RLS fallback)
+      let sbIsAdmin = false;
+      try {
+        const currentAdmin = window.sbGetCurrentUser ? await window.sbGetCurrentUser() : null;
+        sbIsAdmin = Boolean(currentAdmin && currentAdmin.profile && currentAdmin.profile.is_admin === true);
+      } catch (e) {}
+
       // 0. Synchronize centralized persistent tombstone from Supabase database
-      const serverState = await syncPlatformTombstoneFromSupabase();
+      const serverState = await syncPlatformTombstoneFromSupabase(sbIsAdmin);
       const deletedIds = getDeletedUserIds();
 
       // Clean out fake demo seed accounts so they can NEVER leak or resurrect across sessions
@@ -1871,7 +2055,17 @@
               profilesComplete = true;
             }
           } else if (res.status === 401 || res.status === 403) {
-            authRejected = true;
+            if (sbIsAdmin) {
+              if (!warnedServerKeyMismatch) {
+                warnedServerKeyMismatch = true;
+                console.warn('[Admin Sync] Serverless /api/admin-users returned', res.status, 'for a Supabase admin — verify SUPABASE_SERVICE_ROLE_KEY matches this Supabase project. Falling back to direct Supabase RLS.');
+                if (window.showToast) {
+                  window.showToast('Server API key mismatch detected (check SUPABASE_SERVICE_ROLE_KEY in env vars); reading live database via admin session.', 'warning');
+                }
+              }
+            } else {
+              authRejected = true;
+            }
           }
         }
       } catch (e) {}
@@ -1924,17 +2118,20 @@
 
           const existingIdx = window.valterraAdmin.users.findIndex(u => u.id === p.id || (u.email && p.email && u.email.toLowerCase() === p.email.toLowerCase()));
           const verMap = getUserVerifications();
+          const verMapVal = verMap[p.id] !== undefined
+            ? Boolean(verMap[p.id])
+            : (p.email && verMap[p.email.toLowerCase()] !== undefined ? Boolean(verMap[p.email.toLowerCase()]) : undefined);
           let isVer = false;
-          if (verMap[p.id] !== undefined) {
-            isVer = Boolean(verMap[p.id]);
-          } else if (p.email && verMap[p.email.toLowerCase()] !== undefined) {
-            isVer = Boolean(verMap[p.email.toLowerCase()]);
+          if (p.is_verified === true || p.verification_status === 'verified') {
+            isVer = true;
+          } else if (verMapVal !== undefined) {
+            isVer = verMapVal;
           } else if (p.is_verified !== undefined) {
             isVer = Boolean(p.is_verified);
           } else if (p.verification_status) {
             isVer = (p.verification_status === 'verified');
           } else {
-            isVer = (p.status === 'active');
+            isVer = (String(p.status || '').trim().toLowerCase() === 'active');
           }
           const verStatus = isVer ? 'verified' : (p.verification_status || 'pending');
 
@@ -1986,7 +2183,12 @@
             referralCommission: 0.00,
             referralCode: p.referral_code || '',
             referralLink: `https://valterra.capital/register?ref=${p.referral_code || ''}`,
-            status: (p.status === 'suspended' ? 'Suspended' : (p.status === 'pending' ? 'Pending Review' : 'Active')),
+            status: (() => {
+              const s = String(p.status || '').trim().toLowerCase();
+              if (s === 'suspended') return 'Suspended';
+              if (s === 'pending' || s === 'pending review') return isVer ? 'Active' : 'Pending Review';
+              return 'Active';
+            })(),
             is_verified: isVer,
             verification_status: verStatus,
             joinedDate: p.created_at ? p.created_at.slice(0, 10) : new Date().toISOString().slice(0, 10),
@@ -2743,7 +2945,8 @@
     // 1. Update in-memory user
     u.is_verified = newVerified;
     u.verification_status = newStatus;
-    if (newVerified && (u.status === 'Pending Review' || u.status === 'pending')) {
+    const uStatusLower = String(u.status || '').trim().toLowerCase();
+    if (newVerified && (uStatusLower === 'pending review' || uStatusLower === 'pending' || !uStatusLower)) {
       u.status = 'Active';
     }
     window.valterraAdmin.saveUsers();
@@ -2751,21 +2954,23 @@
     // 2. Persist to persistent platform state in Supabase
     setUserVerificationRecord(u.id, u.email, newVerified);
 
-    // 3. Call serverless API to sync with Supabase profiles & auth metadata
-    try {
-      if (window.valterraApi) {
-        window.valterraApi('/api/admin-users', {
-          method: 'PATCH',
-          body: {
-            id: u.id,
-            email: u.email,
-            is_verified: newVerified,
-            verification_status: newStatus,
-            status: newVerified ? 'active' : 'pending'
-          }
-        }).catch(() => {});
+    // 3. Call serverless API to sync with Supabase profiles & auth metadata (with RLS fallback)
+    const nextDbStatus = newVerified ? 'active' : 'pending';
+    await persistAdminProfilePatch(
+      u.id,
+      {
+        id: u.id,
+        email: u.email,
+        is_verified: newVerified,
+        verification_status: newStatus,
+        status: nextDbStatus
+      },
+      {
+        is_verified: newVerified,
+        verification_status: newStatus,
+        status: nextDbStatus
       }
-    } catch (e) {}
+    );
 
     // 5. Update user dashboard if active session
     if (window.syncActiveInvestorState) {
@@ -2883,44 +3088,81 @@
     const user = window.valterraAdmin.getUserById(userId);
     const userName = user ? user.name : userId;
     const userEmail = user ? (user.email || '') : '';
+    const cleanEmail = String(userEmail || '').trim().toLowerCase();
 
-    if (!confirm(`Are you sure you want to permanently delete investor "${userName}" (${userId})?\n\nThis will permanently purge this account from the database and prevent it from ever reappearing in any browser or session.`)) {
+    if (!confirm(`Are you sure you want to permanently delete investor "${userName}" (${userId})?\n\nThis will permanently purge this account and all associated records from the database and prevent it from ever reappearing in any browser or session.`)) {
       return;
     }
 
-    // 1. Immediately record in persistent tombstone (local storage + Supabase centralized database state)
-    addDeletedUserId(userId, userEmail);
+    // 1. Purge all local caches (user, deposits, withdrawals, investments, verifications) without racing server DELETE
+    addDeletedUserId(userId, userEmail, { skipServer: true });
 
     // Immediately terminate active session if this account is currently logged in
-    if (window.valterraAdmin.activeUserId === userId || (window.investorState?.user?.id === userId) || (userEmail && window.investorState?.user?.email?.toLowerCase() === userEmail.toLowerCase())) {
+    if (window.valterraAdmin.activeUserId === userId || (window.investorState?.user?.id === userId) || (cleanEmail && window.investorState?.user?.email?.toLowerCase() === cleanEmail)) {
       window.valterraAdmin.setActiveUserId(null);
       if (window.terminateDeletedSession) {
         window.terminateDeletedSession('This account has been closed by administration. Session ended.');
       }
     }
 
-    // 2. Remove from active memory and local storage
-    window.valterraAdmin.users = window.valterraAdmin.users.filter(u => u.id !== userId && (!userEmail || !u.email || u.email.toLowerCase() !== userEmail.toLowerCase()));
+    // 2. Remove from active memory
+    window.valterraAdmin.users = window.valterraAdmin.users.filter(u => u.id !== userId && (!cleanEmail || !u.email || u.email.toLowerCase() !== cleanEmail));
     window.valterraAdmin.saveUsers();
 
-    // 3. Update UI instantly
+    // 3. Update UI instantly across all tabs
     window.renderAdminUsersTable();
+    if (window.renderAdminDepositsTable) window.renderAdminDepositsTable();
+    if (window.renderAdminWithdrawalsTable) window.renderAdminWithdrawalsTable();
     window.updateAdminOverviewMetrics();
-    window.showToast(`🗑️ Investor "${userName}" removed. Purging database records...`, 'info');
+    if (window.renderOverviewPendingSettlements) window.renderOverviewPendingSettlements();
+    window.showToast(`🗑️ Investor "${userName}" removed. Purging all database records...`, 'info');
 
-    // 4. Call serverless deletion endpoint
+    // 4. Call full-purge serverless deletion endpoint
+    let apiDeleted = false;
     try {
       if (window.valterraApi) {
-        await window.valterraApi('/api/admin-users', {
+        const res = await window.valterraApi('/api/admin-users', {
           method: 'DELETE',
           body: { id: userId, email: userEmail }
         });
+        apiDeleted = Boolean(res && res.ok);
       }
     } catch (e) {}
 
+    // 5. Direct Supabase RLS fallback when serverless API is unavailable or misconfigured
+    if (!apiDeleted) {
+      await pushDeletedRecordToSupabase('user', userId, userEmail);
+      const sb = window.getSupabaseClient ? window.getSupabaseClient() : null;
+      if (sb) {
+        const isUuid = typeof userId === 'string' && userId.length > 20;
+        const ops = [];
+        if (isUuid) {
+          ops.push(
+            sb.from('pending_action_queue').delete().eq('user_id', userId),
+            sb.from('withdrawals').delete().eq('user_id', userId),
+            sb.from('deposits').delete().eq('user_id', userId),
+            sb.from('investments').delete().eq('user_id', userId),
+            sb.from('transactions').delete().eq('user_id', userId),
+            sb.from('profiles').delete().eq('id', userId)
+          );
+        }
+        if (cleanEmail) {
+          ops.push(
+            sb.from('pending_action_queue').delete().ilike('user_email', cleanEmail),
+            sb.from('withdrawals').delete().ilike('user_email', cleanEmail),
+            sb.from('profiles').delete().ilike('email', cleanEmail)
+          );
+        }
+        await Promise.allSettled(ops);
+      }
+    }
+
     window.renderAdminUsersTable();
+    if (window.renderAdminDepositsTable) window.renderAdminDepositsTable();
+    if (window.renderAdminWithdrawalsTable) window.renderAdminWithdrawalsTable();
     window.updateAdminOverviewMetrics();
-    window.showToast(`✅ Investor "${userName}" has been permanently purged from all database records!`, 'success');
+    if (window.renderOverviewPendingSettlements) window.renderOverviewPendingSettlements();
+    window.showToast(`✅ Investor "${userName}" and all related records permanently deleted!`, 'success');
   };
 
   // =========================================================================
@@ -3189,15 +3431,58 @@
     window.renderOverviewPendingSettlements();
   };
 
-  window.deleteAdminDeposit = function(depId) {
+  window.deleteAdminDeposit = async function(depId) {
     if (!confirm(`Are you sure you want to permanently delete deposit record ${depId}?`)) return;
-    addDeletedDepositId(depId);
-    const list = window.valterraAdmin.getAllDeposits().filter(d => d.id !== depId);
+    const currentList = window.valterraAdmin.getAllDeposits();
+    const item = currentList.find(d => d.id === depId) || null;
+    const synthId = item && item.contractId ? `DEP-PLAN-${String(item.contractId).replace(/[^A-Za-z0-9]/g, '')}` : '';
+    const suffix = String(depId || '').startsWith('DEP-PLAN-') ? String(depId).slice('DEP-PLAN-'.length) : '';
+
+    addDeletedDepositId(depId, { skipServer: true });
+    if (synthId && synthId !== depId) addDeletedDepositId(synthId, { skipServer: true });
+
+    const list = currentList.filter(d => d.id !== depId && (!synthId || d.id !== synthId));
     window.valterraAdmin.saveDeposits(list);
 
+    // Strip linked pending investment contract from local user cache & active session
+    if (item && (item.contractId || suffix)) {
+      const u = window.valterraAdmin.getUserById(item.userId) ||
+        window.valterraAdmin.users.find(usr => usr.email && item.userEmail && usr.email.toLowerCase() === item.userEmail.toLowerCase());
+      const stripInv = (arr) => Array.isArray(arr) ? arr.filter(inv => {
+        if (!inv) return false;
+        const st = String(inv.status || '').toLowerCase();
+        const isPending = st === 'pending approval' || st === 'pending' || st === 'pending verification';
+        if (!isPending) return true;
+        if (item.contractId && inv.id === item.contractId) return false;
+        if (suffix && String(inv.id || '').replace(/[^A-Za-z0-9]/g, '') === suffix) return false;
+        return true;
+      }) : [];
+      if (u) {
+        u.activeInvestments = stripInv(u.activeInvestments);
+        if (u.id) userInvestmentsCache[u.id] = u.activeInvestments;
+        if (u.email) userInvestmentsCache[u.email.toLowerCase()] = u.activeInvestments;
+        window.valterraAdmin.saveUsers();
+        if (window.investorState?.user && (window.investorState.user.id === u.id || (window.investorState.user.email && u.email && window.investorState.user.email.toLowerCase() === u.email.toLowerCase()))) {
+          window.investorState.user.activeInvestments = u.activeInvestments;
+          if (window.syncActiveInvestorState) window.syncActiveInvestorState();
+          if (window.renderActiveInvestmentsTable) window.renderActiveInvestmentsTable(u.activeInvestments);
+        }
+      }
+    }
+
     if (window.valterraBroadcast) window.valterraBroadcast('action_queue_updated');
+    window.renderAdminDepositsTable();
+    window.renderAdminUsersTable();
+    window.updateAdminOverviewMetrics();
+    if (window.renderOverviewPendingSettlements) window.renderOverviewPendingSettlements();
+
+    await pushDeletedRecordToSupabase('deposit', depId);
+    if (synthId && synthId !== depId) {
+      await pushDeletedRecordToSupabase('deposit', synthId);
+    }
 
     window.renderAdminDepositsTable();
+    window.renderAdminUsersTable();
     window.updateAdminOverviewMetrics();
     if (window.renderOverviewPendingSettlements) window.renderOverviewPendingSettlements();
     window.showToast(`✅ Deposit record ${depId} permanently deleted.`, 'info');
@@ -3359,13 +3644,19 @@
     window.renderOverviewPendingSettlements();
   };
 
-  window.deleteAdminWithdrawal = function(wdId) {
+  window.deleteAdminWithdrawal = async function(wdId) {
     if (!confirm(`Are you sure you want to permanently delete withdrawal record ${wdId}?`)) return;
-    addDeletedWithdrawalId(wdId);
+    addDeletedWithdrawalId(wdId, { skipServer: true });
     const list = window.valterraAdmin.getAllWithdrawals().filter(w => w.id !== wdId);
     window.valterraAdmin.saveWithdrawals(list);
 
     if (window.valterraBroadcast) window.valterraBroadcast('action_queue_updated');
+
+    window.renderAdminWithdrawalsTable();
+    window.updateAdminOverviewMetrics();
+    if (window.renderOverviewPendingSettlements) window.renderOverviewPendingSettlements();
+
+    await pushDeletedRecordToSupabase('withdrawal', wdId);
 
     window.renderAdminWithdrawalsTable();
     window.updateAdminOverviewMetrics();
@@ -3536,51 +3827,25 @@
     window.valterraAdmin.updateUser(userId, updateObj);
     setUserVerificationRecord(userId, updateObj.email, isVerified);
 
-    // Sync to backend via serverless API
-    try {
-      window.valterraApi('/api/admin-users', {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          id: userId,
-          email: updateObj.email,
-          full_name: updateObj.name,
-          phone: updateObj.phone,
-          balance: updateObj.portfolioVal,
-          liquid_usd: updateObj.liquidUSD,
-          profit_val: updateObj.profitVal,
-          gold_balance_grams: Number(updateObj.goldOz || 0) * 31.1035,
-          selected_plan: updateObj.tier,
-          tier: updateObj.tier,
-          status: updateObj.status.toLowerCase(),
-          is_verified: isVerified,
-          verification_status: verVal
-        })
-      }).catch(() => {});
-    } catch (e) {}
-
-    // If Supabase is configured with an active session, sync updated user to public.profiles
-    if (window.isSupabaseConfigured && window.isSupabaseConfigured()) {
-      const sb = window.getSupabaseClient ? window.getSupabaseClient() : null;
-      const hasToken = window.getSupabaseAccessToken ? Boolean(await window.getSupabaseAccessToken(false)) : false;
-      if (sb && hasToken && userId && userId.length > 20) {
-        sb.from('profiles').update({
-          full_name: updateObj.name,
-          phone: updateObj.phone,
-          balance: updateObj.portfolioVal,
-          liquid_usd: updateObj.liquidUSD,
-          profit_val: updateObj.profitVal,
-          gold_balance_grams: Number(updateObj.goldOz || 0) * 31.1035,
-          selected_plan: updateObj.tier,
-          tier: updateObj.tier,
-          status: updateObj.status.toLowerCase(),
-          updated_at: new Date().toISOString()
-        }).eq('id', userId).then(({ error }) => {
-          if (error) console.warn('Supabase profile update notice:', error.message);
-          else console.log('✅ Supabase profile updated live in database for user:', userId);
-        });
-      }
-    }
+    // Sync to backend via serverless API with direct Supabase RLS fallback (including verification flags)
+    const rlsProfilePatch = {
+      full_name: updateObj.name,
+      phone: updateObj.phone,
+      balance: updateObj.portfolioVal,
+      liquid_usd: updateObj.liquidUSD,
+      profit_val: updateObj.profitVal,
+      gold_balance_grams: Number(updateObj.goldOz || 0) * 31.1035,
+      selected_plan: updateObj.tier,
+      tier: updateObj.tier,
+      status: updateObj.status.toLowerCase(),
+      is_verified: isVerified,
+      verification_status: verVal
+    };
+    await persistAdminProfilePatch(
+      userId,
+      Object.assign({ id: userId, email: updateObj.email }, rlsProfilePatch),
+      rlsProfilePatch
+    );
 
     if (window.syncActiveInvestorState) {
       window.syncActiveInvestorState();

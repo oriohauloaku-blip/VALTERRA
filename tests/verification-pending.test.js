@@ -121,6 +121,20 @@ test('init_pending preserves Supabase email_confirm until confirm runs, then per
   assert.equal(bypassedPending.status, 200);
   assert.equal(bypassedPending.body.verified, false);
   assert.equal(db.authUsers[userId].user_metadata.email_confirm_bypassed, true);
+
+  // Confirm also promotes legacy 'pending review' profile status to 'active'
+  db.profiles[0].is_verified = false;
+  db.profiles[0].verification_status = 'pending';
+  db.profiles[0].status = 'pending review';
+  const reviewConfirm = await handleVerifyEmail({
+    method: 'POST',
+    body: { action: 'confirm', id: userId, email: 'fresh@valterra.test' },
+    env,
+    fetchImpl: fakeFetch
+  });
+  assert.equal(reviewConfirm.status, 200);
+  assert.equal(db.profiles[0].is_verified, true);
+  assert.equal(db.profiles[0].status, 'active');
 });
 
 function buildEnv({ hash = '', search = '', dbState }) {
