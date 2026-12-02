@@ -749,7 +749,7 @@
       symbol: 'BTC',
       name: 'Bitcoin',
       network: 'Bitcoin Network (Native SegWit)',
-      address: 'bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq',
+      address: 'bc1qys6e5mlw74auurpap72kmumdf0d9y24geqmc44',
       qrType: 'auto',
       qrImage: '',
       memo: 'Send only Bitcoin (BTC) to this address. Minimum deposit: 0.002 BTC.',
@@ -761,7 +761,7 @@
       symbol: 'ETH',
       name: 'Ethereum',
       network: 'ERC-20 (Ethereum Mainnet)',
-      address: '0x71C836066B3F0e5884B4254E84F17E6a5A4B2771',
+      address: '0xe76d607f3Df287A5Fdf634a85eA2163e093Ed736',
       qrType: 'auto',
       qrImage: '',
       memo: 'Send only Ethereum (ETH) to this address. Minimum deposit: 0.05 ETH.',
@@ -773,7 +773,7 @@
       symbol: 'USDT',
       name: 'Tether USD',
       network: 'TRC-20 (Tron Network)',
-      address: 'TLyqzVGLV1srkB7dToTAEqgDSfPtXRJZYH',
+      address: 'TGYZSqPg3tXv43bf92r31Q5RdBaRQvH5xp',
       qrType: 'auto',
       qrImage: '',
       memo: 'Send only Tether (USDT TRC-20) to this address. Instant credit after 2 confirmations.',
@@ -785,7 +785,7 @@
       symbol: 'SOL',
       name: 'Solana',
       network: 'Solana Network',
-      address: '9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM',
+      address: '2EownSSVs',
       qrType: 'auto',
       qrImage: '',
       memo: 'Send only Solana (SOL) to this address. Instant credit after 32 confirmations.',
@@ -2000,7 +2000,18 @@
       if (window.syncClientDepositView) {
         window.syncClientDepositView();
       }
+      const modalBackdrop = document.getElementById('investOpportunityModal');
+      if (modalBackdrop && modalBackdrop.classList.contains('active') && window.updateModalCryptoRail) {
+        const coinSel = document.getElementById('modalCryptoCoinSelect');
+        window.updateModalCryptoRail(coinSel ? coinSel.value : 'BTC');
+      }
     }
+  };
+
+  window.syncClientDepositFromSupabase = function() {
+    if (!window.isSupabaseConfigured || !window.isSupabaseConfigured()) return Promise.resolve();
+    const sb = window.getSupabaseClient ? window.getSupabaseClient() : null;
+    return sb ? syncSystemWalletsFromSupabase(sb) : Promise.resolve();
   };
 
   let warnedServerKeyMismatch = false;

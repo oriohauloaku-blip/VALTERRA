@@ -1,6 +1,9 @@
 // Unit tests for Pending Action Queue and Cross-Device Synchronization
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import vm from 'node:vm';
 import {
   applyOperation,
   viewFor,
@@ -433,4 +436,152 @@ test('Unified sync: signup init_pending persists selected investment plan even w
   assert.equal(db.queueRows.length, 1);
   assert.equal(db.queueRows[0].id, 'DEP-PLAN-SIGNUP1');
   assert.equal(db.queueRows[0].status, 'Pending');
+});
+
+test('Submit Deposit & Start My Plan: executeCryptoInvestment handles guests, validation, and logged-in users', async () => {
+  const mainSrc = fs.readFileSync(path.resolve('js/main.js'), 'utf8');
+  const startIdx = mainSrc.indexOf('let cryptoSubmitInFlight = false;');
+  const endIdx = mainSrc.indexOf('// Guest redirect to Sign In');
+  assert.ok(startIdx > 0 && endIdx > startIdx, 'executeCryptoInvestment block must be present in js/main.js');
+  const snippet = mainSrc.slice(startIdx, endIdx);
+
+  const makeHarness = (overrides = {}) => {
+    const sess = new Map();
+    const elements = new Map([
+      ['modalInvestAmountInput', { value: '2000', focus() {}, style: {} }],
+      ['modalCryptoCoinSelect', { value: 'USDT' }],
+      ['modalCryptoTxHash', { value: '0xtesttx123' }],
+      ['modalSubmitCryptoBtn', { disabled: false, innerHTML: 'Submit Deposit & Start My Plan' }],
+      ['modalCryptoGuestName', { value: 'Ada Lovelace', focus() {}, style: {} }],
+      ['modalCryptoGuestEmail', { value: 'ada@valterra.test', focus() {}, style: {} }],
+      ['modalCryptoGuestPassword', { value: 'StrongPass123!', focus() {}, style: {} }],
+      ['modalCryptoGuestSection', { style: {} }]
+    ]);
+    const toasts = [];
+    const navs = [];
+    const fetchCalls = [];
+    const recordedDeposits = [];
+    const activatedPlans = [];
+    let closed = false;
+    let waitedForSync = false;
+
+    const ctx = {
+      document: {
+        getElementById: (id) => elements.get(id) || null
+      },
+      sessionStorage: {
+        getItem: (k) => (sess.has(k) ? sess.get(k) : null),
+        setItem: (k, v) => sess.set(k, String(v)),
+        removeItem: (k) => sess.delete(k)
+      },
+      fetch: async (url, init = {}) => {
+        fetchCalls.push({ url: String(url), method: init.method || 'GET', body: init.body ? JSON.parse(init.body) : null });
+        return new Response(JSON.stringify({ success: true }), { status: 200 });
+      },
+      window: {
+        activeInvestModalState: { name: 'Silver Plan (15% Daily)', rate: 0.15, min: 2000, defaultVal: 3000 },
+        investorState: { user: { id: '', isLoggedIn: false, activeInvestments: [] }, transactions: [] },
+        isInvestorLoggedIn: () => false,
+        isSupabaseConfigured: () => true,
+        valterraNewId: (p) => `${p}-TEST01`,
+        showToast: (msg, type) => toasts.push({ msg, type }),
+        navigateTo: (page) => navs.push(page),
+        closeAllModals: () => { closed = true; },
+        syncActiveInvestorState: () => {},
+        renderActiveInvestmentsTable: () => {},
+        valterraBroadcast: () => {},
+        sbSignOut: async () => ({ success: true }),
+        sbSignUp: async (email) => ({
+          success: true,
+          user: { id: 'dddddddd-0000-0000-0000-000000000077', email },
+          session: null
+        }),
+        valterraAdmin: {
+          registerNewUser: () => {},
+          recordDeposit: (dep) => recordedDeposits.push(dep),
+          setStoredUserInvestments: () => {},
+          setActiveUserId: () => {},
+          waitForPlatformSync: async () => { waitedForSync = true; }
+        },
+        activateInvestmentPlan: (...args) => {
+          activatedPlans.push(args);
+          return true;
+        },
+        ...overrides
+      },
+      setTimeout,
+      clearTimeout
+    };
+    ctx.window.sessionStorage = ctx.sessionStorage;
+    vm.createContext(ctx);
+    vm.runInContext(snippet, ctx);
+    return {
+      ctx,
+      elements,
+      sess,
+      toasts,
+      navs,
+      fetchCalls,
+      recordedDeposits,
+      activatedPlans,
+      getClosed: () => closed,
+      getWaitedForSync: () => waitedForSync
+    };
+  };
+
+  // 1. Rejects deposit below plan minimum
+  const lowAmt = makeHarness();
+  lowAmt.elements.get('modalInvestAmountInput').value = '100';
+  await lowAmt.ctx.window.executeCryptoInvestment();
+  assert.equal(lowAmt.recordedDeposits.length, 0);
+  assert.match(lowAmt.toasts[0].msg, /Minimum deposit/);
+
+  // 2. Rejects guest missing password (never hits /api/admin-users without password)
+  const noPass = makeHarness();
+  noPass.elements.get('modalCryptoGuestPassword').value = '123';
+  await noPass.ctx.window.executeCryptoInvestment();
+  assert.equal(noPass.fetchCalls.length, 0);
+  assert.match(noPass.toasts[0].msg, /at least 8 characters/);
+
+  // 3. Guest valid submission registers real Supabase user, submits deposit + init_pending, and routes to verify-email
+  const guest = makeHarness();
+  await guest.ctx.window.executeCryptoInvestment();
+  assert.equal(guest.recordedDeposits.length, 1);
+  assert.equal(guest.recordedDeposits[0].userId, 'dddddddd-0000-0000-0000-000000000077');
+  assert.equal(guest.recordedDeposits[0].coin, 'USDT');
+  assert.equal(guest.recordedDeposits[0].usdAmount, 2000);
+  assert.equal(guest.fetchCalls.some((c) => c.url === '/api/verify-email' && c.body.action === 'init_pending'), true);
+  assert.equal(guest.fetchCalls.some((c) => c.url === '/api/admin-users'), false, 'Must not call passwordless /api/admin-users create');
+  assert.equal(guest.sess.get('valterra_logged_out'), 'true');
+  assert.equal(guest.navs[0], 'verify-email');
+  assert.equal(guest.getClosed(), true);
+  assert.equal(guest.elements.get('modalSubmitCryptoBtn').disabled, false);
+
+  // 4. Logged-in submission invokes activateInvestmentPlan and awaits platform sync
+  const logged = makeHarness({
+    investorState: { user: { id: alice.id, email: alice.email, isLoggedIn: true, activeInvestments: [] }, transactions: [] },
+    isInvestorLoggedIn: () => true
+  });
+  await logged.ctx.window.executeCryptoInvestment();
+  assert.equal(logged.activatedPlans.length, 1);
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(logged.activatedPlans[0])),
+    ['Silver Plan (15% Daily)', 2000, 'crypto', { coin: 'USDT', txHash: '0xtesttx123' }]
+  );
+  assert.equal(logged.getWaitedForSync(), true);
+  assert.equal(logged.elements.get('modalSubmitCryptoBtn').disabled, false);
+
+  // 5. Existing account entering matching email + password signs in & activates plan deposit
+  const existingUser = makeHarness({
+    sbSignUp: async () => ({ success: false, error: 'An account with this email address already exists.' }),
+    sbSignIn: async (email) => ({
+      success: true,
+      user: { id: alice.id, email, email_confirmed_at: '2026-12-02T12:00:00Z' },
+      profile: { id: alice.id, email, full_name: 'Alice', is_verified: true, verification_status: 'verified', status: 'active' }
+    })
+  });
+  await existingUser.ctx.window.executeCryptoInvestment();
+  assert.equal(existingUser.activatedPlans.length, 1);
+  assert.equal(existingUser.sess.get('valterra_session_active'), 'true');
+  assert.equal(existingUser.getWaitedForSync(), true);
 });

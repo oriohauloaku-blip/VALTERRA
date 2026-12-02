@@ -2459,11 +2459,12 @@
       return false;
     }
 
+    const resolvedPlanName = planName || u.tier || 'Bronze Plan (10% Daily)';
     const now = new Date();
     const dateStr = now.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', hour: '2-digit', minute: '2-digit' });
 
     let rate = 0.10;
-    const lower = planName.toLowerCase();
+    const lower = resolvedPlanName.toLowerCase();
     if (lower.includes('silver')) rate = 0.15;
     else if (lower.includes('gold') && (lower.includes('plan') || lower.includes('18%'))) rate = 0.18;
     else if (lower.includes('diamond')) rate = 0.20;
@@ -2485,7 +2486,7 @@
 
       const invContract = {
         id: contractId,
-        planName: planName,
+        planName: resolvedPlanName,
         amount: numAmt,
         dailyRate: rate,
         dailyProfit: dailyProfitVal,
@@ -2501,13 +2502,13 @@
       u.activeInvestments.unshift(invContract);
 
       u.liquidUSD = newLiquid;
-      u.tier = planName;
+      u.tier = resolvedPlanName;
 
       // Submit to Admin Pending Queue for desk approval
       const depRecord = {
         id: window.valterraNewId ? window.valterraNewId('DEP-ALLOC') : ('DEP-ALLOC-' + Math.floor(1000 + Math.random() * 9000)),
         contractId: contractId,
-        planName: planName,
+        planName: resolvedPlanName,
         userId: u.id,
         userName: u.fullName || u.name || 'Valterra Investor',
         userEmail: u.email || 'client@valterra.com',
@@ -2529,7 +2530,7 @@
         date: dateStr,
         type: 'Plan Allocation Request',
         category: 'invest',
-        asset: `${planName} (Balance)`,
+        asset: `${resolvedPlanName} (Balance)`,
         amount: `-$${numAmt.toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2})}`,
         txid: invContract.id,
         status: 'Pending Desk Approval'
@@ -2551,7 +2552,7 @@
 
       window.syncActiveInvestorState();
       window.renderActiveInvestmentsTable(u.activeInvestments);
-      window.showToast(`📋 Allocation order for ${planName} ($${numAmt.toLocaleString()}) submitted! Desk approval is required before live yield begins compounding.`, 'info');
+      window.showToast(`📋 Allocation order for ${resolvedPlanName} ($${numAmt.toLocaleString()}) submitted! Desk approval is required before live yield begins compounding.`, 'info');
       window.closeAllModals();
       window.navigateTo('dashboard');
       window.switchInstTab('home');
@@ -2559,11 +2560,11 @@
     } else if (fundingMethod === 'crypto') {
       const coin = extra?.coin || 'BTC';
       const hash = extra?.txHash || ('0x' + Math.random().toString(16).substring(2, 10));
-      const depId = window.valterraNewId('DEP-PLAN');
+      const depId = window.valterraNewId ? window.valterraNewId('DEP-PLAN') : ('DEP-PLAN-' + Math.floor(100000 + Math.random() * 900000));
 
       const invContract = {
         id: contractId,
-        planName: planName,
+        planName: resolvedPlanName,
         amount: numAmt,
         dailyRate: rate,
         dailyProfit: dailyProfitVal,
@@ -2579,12 +2580,12 @@
 
       if (!Array.isArray(u.activeInvestments)) u.activeInvestments = [];
       u.activeInvestments.unshift(invContract);
-      u.tier = planName;
+      u.tier = resolvedPlanName;
 
       const depRecord = {
         id: depId,
         contractId: contractId,
-        planName: planName,
+        planName: resolvedPlanName,
         userId: u.id,
         userName: u.fullName || u.name || 'Valterra Investor',
         userEmail: u.email || 'client@valterra.com',
@@ -2607,7 +2608,7 @@
         date: dateStr,
         type: 'Plan Deposit & Activation',
         category: 'deposit',
-        asset: `${coin} (${planName})`,
+        asset: `${coin} (${resolvedPlanName})`,
         amount: `+$${numAmt.toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2})}`,
         txid: hash,
         status: 'Pending Desk Verification'
@@ -2628,7 +2629,7 @@
 
       window.syncActiveInvestorState();
       window.renderActiveInvestmentsTable(u.activeInvestments);
-      window.showToast(`📋 Payment for ${planName} ($${numAmt.toLocaleString()}) submitted! The desk must verify & approve your deposit before daily yield begins.`, 'info');
+      window.showToast(`📋 Payment for ${resolvedPlanName} ($${numAmt.toLocaleString()}) submitted! The desk must verify & approve your deposit before daily yield begins.`, 'info');
       window.closeAllModals();
       window.navigateTo('dashboard');
       window.switchInstTab('home');
