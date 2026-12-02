@@ -34,7 +34,7 @@ test('Next.js stack: env resolution preserves both NEXT_PUBLIC_* and legacy VITE
 test('Next.js stack: Vercel config, App Router routes, proxy, and Cloudflare Pages functions stay aligned', () => {
   const vercel = JSON.parse(fs.readFileSync(path.resolve('vercel.json'), 'utf8'));
   assert.equal(vercel.framework, 'nextjs');
-  assert.equal(vercel.outputDirectory, undefined, 'Vercel Next.js must not override outputDirectory with dist');
+  assert.equal(vercel.outputDirectory, '.next', 'Vercel config must override any legacy dist Output Directory with .next');
   assert.equal(fs.existsSync(path.resolve('api')), false, 'Legacy root api/ directory must be removed to avoid Vercel collision with app/api/');
 
   const requiredRoutes = [
