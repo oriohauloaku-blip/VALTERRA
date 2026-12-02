@@ -138,8 +138,8 @@ test('init_pending preserves Supabase email_confirm until confirm runs, then per
 });
 
 function buildEnv({ hash = '', search = '', dbState }) {
-  const sbClientCode = fs.readFileSync(path.resolve('js/supabase-client.js'), 'utf8');
-  const authDashCode = fs.readFileSync(path.resolve('js/auth-dashboard.js'), 'utf8');
+  const sbClientCode = fs.readFileSync(path.resolve('public/js/supabase-client.js'), 'utf8');
+  const authDashCode = fs.readFileSync(path.resolve('public/js/auth-dashboard.js'), 'utf8');
   const sess = makeBackingStore({});
   const local = makeBackingStore({});
   let activeUserId = null;

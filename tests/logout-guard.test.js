@@ -26,8 +26,8 @@ function makeBackingStore(initial = {}) {
 }
 
 function loadAuthRuntime({ sessionData, profileData }) {
-  const sbClientCode = fs.readFileSync(path.resolve('js/supabase-client.js'), 'utf8');
-  const authDashCode = fs.readFileSync(path.resolve('js/auth-dashboard.js'), 'utf8');
+  const sbClientCode = fs.readFileSync(path.resolve('public/js/supabase-client.js'), 'utf8');
+  const authDashCode = fs.readFileSync(path.resolve('public/js/auth-dashboard.js'), 'utf8');
 
   const sess = makeBackingStore({
     'sb-nhindofyuxoyojanqrib-auth-token': '{"access_token":"tok_123"}',

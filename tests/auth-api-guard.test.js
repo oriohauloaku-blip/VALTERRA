@@ -5,7 +5,7 @@ import path from 'node:path';
 import vm from 'node:vm';
 
 function loadSupabaseClient({ getSessionImpl, refreshSessionImpl, profileQuerySpy, fetchImpl }) {
-  const code = fs.readFileSync(path.resolve('js/supabase-client.js'), 'utf8');
+  const code = fs.readFileSync(path.resolve('public/js/supabase-client.js'), 'utf8');
   const windowObj = {
     location: { hash: '', search: '', pathname: '/' },
     sessionStorage: {

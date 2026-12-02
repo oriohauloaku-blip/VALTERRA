@@ -4,6 +4,7 @@ node_modules/
 .pnp.js
 
 # Production build outputs
+.next/
 dist/
 build/
 out/

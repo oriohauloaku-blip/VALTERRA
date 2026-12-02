@@ -231,10 +231,15 @@
     return referralAPI.getReferralData(userId);
   };
 
-  // Auto-render when DOM loads if on dashboard
-  document.addEventListener('DOMContentLoaded', function() {
+  const initReferralUI = function() {
     if (window.investorState?.user) {
       referralAPI.renderReferralUI(window.investorState.user);
     }
-  });
+  };
+
+  if (document.readyState === 'interactive' || document.readyState === 'complete') {
+    initReferralUI();
+  } else {
+    document.addEventListener('DOMContentLoaded', initReferralUI);
+  }
 })();

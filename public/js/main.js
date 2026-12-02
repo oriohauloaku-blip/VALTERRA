@@ -365,8 +365,8 @@ class ValterraApp {
           try {
             const currentHash = window.location.hash.replace(/^#\/?/, '').trim();
             if (pageId === 'home') {
-              if (currentHash && currentHash !== 'home') {
-                history.pushState({ page: 'home' }, '', window.location.pathname);
+              if ((window.location.pathname && window.location.pathname !== '/') || (currentHash && currentHash !== 'home')) {
+                history.pushState({ page: 'home' }, '', '/');
               }
             } else if (currentHash !== pageId) {
               history.pushState({ page: pageId }, '', '#' + pageId);
@@ -405,6 +405,14 @@ class ValterraApp {
       }
 
       if (pageId === 'signin' || pageId === 'signup') {
+        if (pageId === 'signin') {
+          document.querySelectorAll('#instLoginForm button[type="submit"], #loginForm button[type="submit"]').forEach(btn => {
+            btn.disabled = false;
+            if (btn.dataset && btn.dataset.originalHtml) {
+              btn.innerHTML = btn.dataset.originalHtml;
+            }
+          });
+        }
         if (window.valterraCharts) {
           setTimeout(() => {
             window.valterraCharts.initAuthCanvases();
@@ -562,13 +570,13 @@ class ValterraApp {
       if (hash === 'admin-login') hash = 'admin';
       if (hash === 'verify' || hash === 'verification') hash = 'verify-email';
       
-      // When hash is empty or #home, seamlessly return to home without pushing history
-      if (!hash || hash === 'home') {
+      // When hash explicitly targets #home, seamlessly return to home without pushing history
+      if (hash === 'home') {
         window.navigateTo('home', false);
         return;
       }
 
-      if (validRoutes.includes(hash)) {
+      if (hash && validRoutes.includes(hash)) {
         window.navigateTo(hash, false);
         return;
       }
@@ -656,7 +664,7 @@ class ValterraApp {
 
     window.closeAllModals = () => {
       document.querySelectorAll('.modal-backdrop').forEach(modal => {
-        modal.classList.remove('open');
+        modal.classList.remove('open', 'active');
       });
       document.body.style.overflow = '';
     };
@@ -2659,10 +2667,16 @@ window.removeSignupPlan = () => {
 
 const ArvexisApp = ValterraApp;
 
-document.addEventListener('DOMContentLoaded', () => {
+const initValterraMainApp = () => {
   window.valterraApp = new ValterraApp();
   window.arvexisApp = window.valterraApp;
   if (window.updateRealPortfolioSim) window.updateRealPortfolioSim();
   if (window.updatePlanRoiCalculator) window.updatePlanRoiCalculator();
-});
+};
+
+if (document.readyState === 'interactive' || document.readyState === 'complete') {
+  initValterraMainApp();
+} else {
+  document.addEventListener('DOMContentLoaded', initValterraMainApp);
+}
 

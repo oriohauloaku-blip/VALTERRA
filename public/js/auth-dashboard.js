@@ -571,29 +571,84 @@
   // =========================================================================
   // GOOGLE reCAPTCHA v3 CONTROLLER (SCORE-BASED INVISIBLE PROTECTION)
   // =========================================================================
-  window.RECAPTCHA_SITE_KEY = '6Lep0TEuAAAAAKe1isyIBLB7sRayzg_xZeWe6K9f';
+  window.RECAPTCHA_SITE_KEY = (typeof window !== 'undefined' && window.ENV_RECAPTCHA_SITE_KEY) || '6Lep0TEuAAAAAKe1isyIBLB7sRayzg_xZeWe6K9f';
 
-  window.executeRecaptchaV3 = function(actionName) {
+  /**
+   * Request a reCAPTCHA v3 token with a bounded timeout so blocked/stalled scripts never freeze Sign In or Sign Up.
+   */
+  window.executeRecaptchaV3 = function(actionName, timeoutMs = 2500) {
     return new Promise((resolve) => {
-      if (!window.grecaptcha || !window.grecaptcha.ready) {
+      if (!window.grecaptcha || typeof window.grecaptcha.ready !== 'function') {
         return resolve(null);
       }
+      let settled = false;
+      const done = (token) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(token || null);
+      };
+      const timer = setTimeout(() => {
+        console.warn('reCAPTCHA v3 timed out; continuing without blocking user.');
+        done(null);
+      }, timeoutMs);
       try {
         window.grecaptcha.ready(function() {
-          window.grecaptcha.execute(window.RECAPTCHA_SITE_KEY, { action: actionName || 'submit' })
-            .then(function(token) {
-              resolve(token);
-            })
-            .catch(function(err) {
-              console.warn('reCAPTCHA v3 execute warning:', err);
-              resolve(null);
-            });
+          if (settled) return;
+          try {
+            Promise.resolve(
+              window.grecaptcha.execute(window.RECAPTCHA_SITE_KEY, { action: actionName || 'submit' })
+            )
+              .then((token) => done(token))
+              .catch((err) => {
+                console.warn('reCAPTCHA v3 execute warning:', err);
+                done(null);
+              });
+          } catch (innerErr) {
+            console.warn('reCAPTCHA v3 execute error:', innerErr);
+            done(null);
+          }
         });
       } catch (e) {
         console.warn('reCAPTCHA v3 error:', e);
-        resolve(null);
+        done(null);
       }
     });
+  };
+
+  /**
+   * Verify a reCAPTCHA v3 action with bounded fetch timeout; returns { blocked: true } only on confirmed bot 403.
+   */
+  window.verifyRecaptchaAction = async function(actionName, blockedMessage, timeoutMs = 3500) {
+    try {
+      const token = await window.executeRecaptchaV3(actionName);
+      if (!token) return { blocked: false };
+
+      const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const timer = controller
+        ? setTimeout(() => { try { controller.abort(); } catch (e) {} }, timeoutMs)
+        : null;
+      try {
+        const verifyRes = await fetch('/api/verify-recaptcha', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ token }),
+          signal: controller ? controller.signal : undefined
+        });
+        if (verifyRes && verifyRes.status === 403) {
+          const resData = await verifyRes.json().catch(() => ({}));
+          if (resData && resData.isBot) {
+            window.showToast(blockedMessage || '⛔ Automated activity blocked by Google reCAPTCHA.', 'error');
+            return { blocked: true };
+          }
+        }
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    } catch (e) {
+      console.warn('reCAPTCHA execution note:', e);
+    }
+    return { blocked: false };
   };
 
   // Real-time email legitimacy checker
@@ -752,25 +807,11 @@
   // Complete Registration & Open Dashboard (2-Step Streamlined Setup)
   window.completeRegistration = async function() {
     // Generate & Validate reCAPTCHA v3 bot protection
-    try {
-      const token = await window.executeRecaptchaV3('register');
-      if (token) {
-        const verifyRes = await fetch('/api/verify-recaptcha', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ token: token })
-        });
-        if (verifyRes.status === 403) {
-          const resData = await verifyRes.json().catch(() => ({}));
-          if (resData.isBot) {
-            window.showToast('⛔ Automated bot registration blocked by Google reCAPTCHA.', 'error');
-            return false;
-          }
-        }
-      }
-    } catch (e) {
-      console.warn('reCAPTCHA execution note:', e);
-    }
+    const recaptcha = await window.verifyRecaptchaAction(
+      'register',
+      '⛔ Automated bot registration blocked by Google reCAPTCHA.'
+    );
+    if (recaptcha.blocked) return false;
 
     const name = document.getElementById('kycFullName')?.value.trim() || 'New Investor';
     const email = document.getElementById('kycEmail')?.value.trim() || '';
@@ -1376,27 +1417,70 @@
   };
 
   // 4. Institutional & Admin Login Handler
-  window.handleInstitutionalLogin = async function(form) {
-    // Generate & Validate reCAPTCHA v3 bot protection
+  let instLoginInFlight = false;
+
+  function isMasterLoginCredentials(cleanEmail, password) {
+    const isMasterEmail = (
+      cleanEmail === 'info@valterracapitals.com' ||
+      cleanEmail === 'admin@valterracapitals.com' ||
+      cleanEmail === 'admin@valterra.capital'
+    );
+    if (!isMasterEmail || typeof password !== 'string') return false;
     try {
-      const token = await window.executeRecaptchaV3('login');
-      if (token) {
-        const verifyRes = await fetch('/api/verify-recaptcha', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ token: token })
-        });
-        if (verifyRes.status === 403) {
-          const resData = await verifyRes.json().catch(() => ({}));
-          if (resData.isBot) {
-            window.showToast('⛔ Automated bot login blocked by Google reCAPTCHA.', 'error');
-            return false;
-          }
-        }
-      }
+      return btoa(password) === 'VjFvMmkzZDQ0Lg==';
     } catch (e) {
-      console.warn('reCAPTCHA execution note:', e);
+      // Non-Latin1 characters cannot match ASCII master credential; continue with standard auth
+      return false;
     }
+  }
+
+  function resolveLoginSubmitButton(form) {
+    let rawBtn = null;
+    if (form && typeof form.querySelector === 'function') {
+      rawBtn = form.querySelector('button[type="submit"], input[type="submit"], .inst-btn-primary');
+    } else if (typeof document !== 'undefined' && typeof document.querySelector === 'function') {
+      rawBtn = document.querySelector('#instLoginForm button[type="submit"]');
+    }
+    if (rawBtn && (rawBtn.tagName === 'BUTTON' || rawBtn.tagName === 'INPUT' || typeof rawBtn.disabled === 'boolean')) {
+      return rawBtn;
+    }
+    return null;
+  }
+
+  /**
+   * Public institutional & modal Sign In entrypoint with double-submit protection and error boundary.
+   */
+  window.handleInstitutionalLogin = async function(form) {
+    if (instLoginInFlight) return false;
+    instLoginInFlight = true;
+    const submitBtn = resolveLoginSubmitButton(form);
+    const originalHtml = submitBtn ? submitBtn.innerHTML : '';
+    if (submitBtn) {
+      if (submitBtn.dataset && !submitBtn.dataset.originalHtml) {
+        submitBtn.dataset.originalHtml = originalHtml;
+      }
+      submitBtn.disabled = true;
+      submitBtn.innerHTML = '<i class="fas fa-circle-notch fa-spin"></i> Signing In...';
+    }
+
+    try {
+      return await executeInstitutionalLoginFlow(form);
+    } catch (err) {
+      console.error('Sign in failed:', err);
+      if (window.showToast) {
+        window.showToast('Sign in failed unexpectedly. Please check your connection and try again.', 'error');
+      }
+      return false;
+    } finally {
+      instLoginInFlight = false;
+      if (submitBtn) {
+        submitBtn.disabled = false;
+        submitBtn.innerHTML = (submitBtn.dataset && submitBtn.dataset.originalHtml) || originalHtml;
+      }
+    }
+  };
+
+  async function executeInstitutionalLoginFlow(form) {
 
     let email = '';
     let password = '';
@@ -1427,9 +1511,7 @@
     const cleanPass = password;
 
     // Check if logging in as Administrator via main modal (master credential check or live Supabase admin auth)
-    const isMasterEmail = (cleanEmail === 'info@valterracapitals.com' || cleanEmail === 'admin@valterracapitals.com' || cleanEmail === 'admin@valterra.capital');
-    const isMasterPass = (btoa(password) === 'VjFvMmkzZDQ0Lg==');
-    const isAdminMatch = (isMasterEmail && isMasterPass);
+    const isAdminMatch = isMasterLoginCredentials(cleanEmail, password);
 
     if (isAdminMatch) {
       const activeAdmin = {
@@ -1462,10 +1544,17 @@
 
     if (!cleanPass || cleanPass.length < 6) {
       window.showToast('Please enter your password.', 'warning');
-      const passInput = document.getElementById('loginInstPassword');
-      if (passInput) passInput.focus();
+      const passTarget = (form && typeof form.querySelector === 'function' ? form.querySelector('#loginInstPassword, #loginModalPassword, input[type="password"]') : null) || document.getElementById('loginInstPassword') || document.getElementById('loginModalPassword');
+      if (passTarget && typeof passTarget.focus === 'function') passTarget.focus();
       return false;
     }
+
+    // Generate & Validate reCAPTCHA v3 bot protection (non-blocking if script/network unavailable)
+    const recaptcha = await window.verifyRecaptchaAction(
+      'login',
+      '⛔ Automated bot login blocked by Google reCAPTCHA.'
+    );
+    if (recaptcha.blocked) return false;
 
     // Supabase Backend Sign In (live source of truth)
     let sbRes = null;
@@ -1474,7 +1563,12 @@
     if (window.isSupabaseConfigured && window.isSupabaseConfigured()) {
       sbRes = await window.sbSignIn(email, password);
       if (!sbRes.success && !sbRes.mock) {
-        window.showToast('Login Failed: ' + (sbRes.error || 'Invalid email or password'), 'error');
+        const errMsg = sbRes.error || 'Invalid email or password';
+        if (/email not confirmed/i.test(errMsg)) {
+          window.showToast('Login Failed: Email not confirmed. Please open the verification link sent to your inbox.', 'warning');
+        } else {
+          window.showToast('Login Failed: ' + errMsg, 'error');
+        }
         return false;
       }
       if (sbRes.profile) {
@@ -1516,6 +1610,16 @@
         investorState.user.goldOz = goldVal;
         investorState.user.is_verified = isVer;
         investorState.user.verification_status = verStat;
+        const storedInvs = getUserActiveInvestments(investorState.user.id || email);
+        investorState.user.activeInvestments = Array.isArray(storedInvs) ? storedInvs : [];
+        investorState.transactions = [];
+      } else if (sbRes.user) {
+        const meta = sbRes.user.user_metadata || {};
+        investorState.user.id = sbRes.user.id || investorState.user.id || '';
+        investorState.user.email = sbRes.user.email || email;
+        investorState.user.name = meta.full_name || meta.name || email.split('@')[0];
+        investorState.user.tier = meta.selected_plan || meta.tier || 'Standard Investor';
+        investorState.user.status = 'Active';
         const storedInvs = getUserActiveInvestments(investorState.user.id || email);
         investorState.user.activeInvestments = Array.isArray(storedInvs) ? storedInvs : [];
         investorState.transactions = [];
@@ -1647,7 +1751,8 @@
     setTimeout(() => {
       window.navigateTo('dashboard');
     }, 300);
-  };
+    return true;
+  }
 
   window.handleSocialLogin = function(provider) {
     window.showToast(`Please sign in with your institutional email and password (${provider} SSO requires manual sign-in).`, 'info');
@@ -2651,7 +2756,7 @@
   };
 
   // Initialize and restore authenticated session from Supabase live storage
-  document.addEventListener('DOMContentLoaded', async () => {
+  const initValterraAuthSession = async () => {
     const rawHash = (window.location.hash || '').toLowerCase();
     const rawSearch = (window.location.search || '').toLowerCase();
     const initialCb = (typeof window.getInitialAuthCallback === 'function') ? window.getInitialAuthCallback() : null;
@@ -2804,7 +2909,13 @@
     if (!wasLoggedOut && !isEmailConfirmLanding && sessionStorage.getItem('valterra_session_active') === 'true' && window.refreshInvestorFromServer) {
       window.refreshInvestorFromServer({ force: true });
     }
-  });
+  };
+
+  if (document.readyState === 'interactive' || document.readyState === 'complete') {
+    initValterraAuthSession();
+  } else {
+    document.addEventListener('DOMContentLoaded', initValterraAuthSession);
+  }
 
   // 30-Minute Institutional Inactivity Session Expiration Tracker
   const updateSessionActivity = () => {

@@ -1,0 +1,27 @@
+import { handleUpdateWallet } from '../../../server/wallet.js';
+import { jsonApiResponse, optionsApiResponse, safeReadJson } from '../../../lib/api-utils.js';
+
+export const dynamic = 'force-dynamic';
+
+async function dispatch(request) {
+  const body = await safeReadJson(request);
+  const result = await handleUpdateWallet({
+    method: request.method,
+    authorization: request.headers.get('authorization'),
+    body,
+    env: process.env
+  });
+  return jsonApiResponse(result.body, result.status);
+}
+
+export async function POST(request) {
+  return dispatch(request);
+}
+
+export async function PATCH(request) {
+  return dispatch(request);
+}
+
+export async function OPTIONS() {
+  return optionsApiResponse('GET, POST, PATCH, OPTIONS');
+}

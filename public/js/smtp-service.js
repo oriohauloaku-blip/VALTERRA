@@ -98,7 +98,7 @@ class ValterraSMTPService {
     return `
       <div style="background:#0C4533; color:#FFFFFF; font-family:'Inter', Arial, sans-serif; padding:26px; border-radius:12px; max-width:540px; margin:0 auto; border:1px solid rgba(197,237,69,0.3); box-shadow:0 15px 35px rgba(0,0,0,0.4);">
         <div style="text-align:center; border-bottom:1px solid rgba(255,255,255,0.12); padding-bottom:18px; margin-bottom:20px;">
-          <img src="assets/logo-white.svg" alt="Valterra Capital" style="height:36px; margin-bottom:8px;" />
+          <img src="/assets/logo-white.svg" alt="Valterra Capital" style="height:36px; margin-bottom:8px;" />
           <div style="font-size:11px; color:#C5ED45; text-transform:uppercase; letter-spacing:2px; font-weight:700;">Account Security &amp; Activation</div>
         </div>
 

@@ -439,7 +439,7 @@ test('Unified sync: signup init_pending persists selected investment plan even w
 });
 
 test('Submit Deposit & Start My Plan: executeCryptoInvestment handles guests, validation, and logged-in users', async () => {
-  const mainSrc = fs.readFileSync(path.resolve('js/main.js'), 'utf8');
+  const mainSrc = fs.readFileSync(path.resolve('public/js/main.js'), 'utf8');
   const startIdx = mainSrc.indexOf('let cryptoSubmitInFlight = false;');
   const endIdx = mainSrc.indexOf('// Guest redirect to Sign In');
   assert.ok(startIdx > 0 && endIdx > startIdx, 'executeCryptoInvestment block must be present in js/main.js');

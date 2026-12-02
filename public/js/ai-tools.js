@@ -82,7 +82,13 @@ class ValterraAISuite {
 
 const ArvexisAISuite = ValterraAISuite;
 
-document.addEventListener('DOMContentLoaded', () => {
+const initValterraAI = () => {
   window.valterraAI = new ValterraAISuite();
   window.arvexisAI = window.valterraAI;
-});
+};
+
+if (document.readyState === 'interactive' || document.readyState === 'complete') {
+  initValterraAI();
+} else {
+  document.addEventListener('DOMContentLoaded', initValterraAI);
+}

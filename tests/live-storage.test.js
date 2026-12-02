@@ -11,16 +11,19 @@ const admin = { id: 'cccccccc-0000-0000-0000-000000000003', email: 'admin@exampl
 
 test('zero localStorage reads or writes exist in application runtime files', () => {
   const files = [
-    'index.html',
-    'js/admin-service.js',
-    'js/auth-dashboard.js',
-    'js/main.js',
-    'js/referral-service.js',
-    'js/supabase-client.js',
-    'js/supabase.js',
-    'js/live-sync.js',
-    'js/smtp-service.js',
-    'js/email-security.js'
+    'app/layout.js',
+    'components/ValterraPlatform.jsx',
+    'components/ValterraBootstrap.jsx',
+    'lib/valterra-shell.js',
+    'public/js/admin-service.js',
+    'public/js/auth-dashboard.js',
+    'public/js/main.js',
+    'public/js/referral-service.js',
+    'public/js/supabase-client.js',
+    'public/js/supabase.js',
+    'public/js/live-sync.js',
+    'public/js/smtp-service.js',
+    'public/js/email-security.js'
   ];
 
   for (const relPath of files) {
