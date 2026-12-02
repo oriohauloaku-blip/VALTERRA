@@ -876,74 +876,78 @@ where lower(email) in (
   'admin@valterra.capital'
 );
 
--- Seed Marcus Aurelius into public.profiles if not present
-insert into public.profiles (
-  id,
-  full_name,
-  email,
-  phone,
-  country,
-  balance,
-  liquid_usd,
-  profit_val,
-  tier,
-  selected_plan,
-  is_verified,
-  verification_status,
-  status
-) values (
-  '4222f6f5-c168-4245-97a9-c1206905ea93',
-  'Marcus Aurelius',
-  'marcus@aurelius-capital.com',
-  '+1 (212) 849-2100',
-  'United States',
-  65000.00,
-  18500.00,
-  12500.00,
-  'Diamond Plan (20% Daily)',
-  'Diamond Plan (20% Daily)',
-  true,
-  'verified',
-  'active'
-)
-on conflict (id) do update set
-  balance = 65000.00,
-  liquid_usd = 18500.00,
-  profit_val = 12500.00,
-  tier = 'Diamond Plan (20% Daily)',
-  selected_plan = 'Diamond Plan (20% Daily)',
-  is_verified = true,
-  verification_status = 'verified',
-  status = 'active',
-  updated_at = timezone('utc'::text, now());
+-- Seed Marcus Aurelius into public.profiles & sample withdrawal only if the auth user already exists
+do $$
+begin
+  if exists (select 1 from auth.users where id = '4222f6f5-c168-4245-97a9-c1206905ea93') then
+    insert into public.profiles (
+      id,
+      full_name,
+      email,
+      phone,
+      country,
+      balance,
+      liquid_usd,
+      profit_val,
+      tier,
+      selected_plan,
+      is_verified,
+      verification_status,
+      status
+    ) values (
+      '4222f6f5-c168-4245-97a9-c1206905ea93',
+      'Marcus Aurelius',
+      'marcus@aurelius-capital.com',
+      '+1 (212) 849-2100',
+      'United States',
+      65000.00,
+      18500.00,
+      12500.00,
+      'Diamond Plan (20% Daily)',
+      'Diamond Plan (20% Daily)',
+      true,
+      'verified',
+      'active'
+    )
+    on conflict (id) do update set
+      balance = 65000.00,
+      liquid_usd = 18500.00,
+      profit_val = 12500.00,
+      tier = 'Diamond Plan (20% Daily)',
+      selected_plan = 'Diamond Plan (20% Daily)',
+      is_verified = true,
+      verification_status = 'verified',
+      status = 'active',
+      updated_at = timezone('utc'::text, now());
 
--- Seed pending withdrawal for Marcus Aurelius
-insert into public.withdrawals (
-  withdrawal_ref,
-  user_id,
-  user_name,
-  user_email,
-  coin,
-  coin_amount,
-  usd_amount,
-  network,
-  dest_address,
-  destination,
-  status
-) values (
-  'WD-7712',
-  '4222f6f5-c168-4245-97a9-c1206905ea93',
-  'Marcus Aurelius',
-  'marcus@aurelius-capital.com',
-  'USDT',
-  '$10,000.00 USD',
-  10000.00,
-  'USDT TRC-20',
-  'TYDr9qZkm881kBvaP9910a2KxL',
-  'TYDr9qZkm881kBvaP9910a2KxL',
-  'Pending'
-)
-on conflict (withdrawal_ref) do nothing;
+    insert into public.withdrawals (
+      withdrawal_ref,
+      user_id,
+      user_name,
+      user_email,
+      coin,
+      coin_amount,
+      usd_amount,
+      network,
+      dest_address,
+      destination,
+      status
+    ) values (
+      'WD-7712',
+      '4222f6f5-c168-4245-97a9-c1206905ea93',
+      'Marcus Aurelius',
+      'marcus@aurelius-capital.com',
+      'USDT',
+      '$10,000.00 USD',
+      10000.00,
+      'USDT TRC-20',
+      'TYDr9qZkm881kBvaP9910a2KxL',
+      'TYDr9qZkm881kBvaP9910a2KxL',
+      'Pending'
+    )
+    on conflict (withdrawal_ref) do nothing;
+  end if;
+end $$;
 
 -- ---------------------------------------------------------------------
 -- 13. LIVE UPDATES (sync_signals + Realtime; see sql/2026-11-25_realtime_sync.sql)

@@ -1018,23 +1018,32 @@
       window.valterraAdmin.setActiveUserId(null);
     }
 
-    // Mark account as pending verification in live Supabase before terminating signup session
+    // Mark account as pending verification in live Supabase before terminating signup session.
+    // Also include any selected pending investment plan so it persists even when email confirmation omits a session token.
     try {
       const verifyHeaders = { 'Content-Type': 'application/json' };
       if (signupSessionToken) verifyHeaders.Authorization = `Bearer ${signupSessionToken}`;
+      const initPayload = {
+        action: 'init_pending',
+        id: assignedUserId,
+        email: email.trim().toLowerCase()
+      };
+      if (pendingDepRecord) initPayload.pendingDeposit = pendingDepRecord;
+      if (initialInvestments.length > 0) initPayload.initialInvestment = initialInvestments[0];
+      if (initialTransactions.length > 0) initPayload.initialTransaction = initialTransactions[0];
+
       await fetch('/api/verify-email', {
         method: 'POST',
         headers: verifyHeaders,
-        body: JSON.stringify({
-          action: 'init_pending',
-          id: assignedUserId,
-          email: email.trim().toLowerCase()
-        })
+        body: JSON.stringify(initPayload)
       }).catch(() => {});
 
-      // If signup returned a short-lived session token and initial transactions exist, persist to PLATFORM_STATE
-      if (signupSessionToken && window.valterraPlatform && (initialInvestments.length > 0 || initialTransactions.length > 0)) {
+      // If signup returned a short-lived session token and initial investments/deposit exist, ensure PLATFORM_STATE is flushed BEFORE signing out
+      if (signupSessionToken && window.valterraPlatform && (initialInvestments.length > 0 || initialTransactions.length > 0 || pendingDepRecord)) {
         const ops = [];
+        if (pendingDepRecord) {
+          ops.push({ op: 'upsertDeposit', record: pendingDepRecord });
+        }
         if (initialInvestments.length > 0) {
           ops.push({ op: 'setInvestments', userId: assignedUserId, investments: initialInvestments });
         }
@@ -1044,6 +1053,10 @@
         if (ops.length > 0) {
           await window.valterraPlatform.apply(ops).catch(() => {});
         }
+      }
+      // Wait for any in-flight queue/platform writes before clearing the signup session
+      if (window.valterraAdmin && typeof window.valterraAdmin.waitForPlatformSync === 'function') {
+        await window.valterraAdmin.waitForPlatformSync();
       }
     } catch (e) {}
 
@@ -1600,13 +1613,19 @@
     sessionStorage.removeItem('valterra_logged_out');
 
     if (window.closeAllModals) window.closeAllModals();
-    window.refreshInvestorFromServer({ force: true });
+    if (window.valterraLiveSync && window.valterraLiveSync.ensure) {
+      window.valterraLiveSync.ensure();
+    }
 
     const displayName = matchedUser?.name || investorState.user.name || 'Investor';
     window.showToast(`Welcome back, ${displayName}. Vault unlocked.`, 'success');
 
+    const serverSyncPromise = window.refreshInvestorFromServer
+      ? window.refreshInvestorFromServer({ force: true }).catch(() => false)
+      : Promise.resolve(false);
 
-    // Check if there was a pending investment intent from landing page
+    // Check if there was a pending investment intent from landing page.
+    // Wait for server refresh first so the new Pending Approval contract is not overwritten by stale server data.
     if (window.pendingInvestment) {
       const pending = window.pendingInvestment;
       window.pendingInvestment = null;
@@ -1615,18 +1634,13 @@
         sessionStorage.removeItem('valterra_selected_amount');
       } catch (e) {}
 
+      await serverSyncPromise;
       if (pending.fundingMethod === 'crypto' && window.activateInvestmentPlan) {
-        setTimeout(() => {
-          window.activateInvestmentPlan(pending.planName, pending.amount, 'crypto', { coin: pending.coin, txHash: pending.txHash });
-        }, 450);
+        window.activateInvestmentPlan(pending.planName, pending.amount, 'crypto', { coin: pending.coin, txHash: pending.txHash });
       } else if (pending.fundingMethod === 'balance' && window.activateInvestmentPlan) {
-        setTimeout(() => {
-          window.activateInvestmentPlan(pending.planName, pending.amount, 'balance');
-        }, 450);
+        window.activateInvestmentPlan(pending.planName, pending.amount, 'balance');
       } else if (window.openInvestModal) {
-        setTimeout(() => {
-          window.openInvestModal(pending.planName, pending.amount);
-        }, 450);
+        window.openInvestModal(pending.planName, pending.amount);
       }
     }
 
@@ -2968,6 +2982,9 @@
         window.syncActiveInvestorState();
         if (window.renderActiveInvestmentsTable) {
           window.renderActiveInvestmentsTable(user.activeInvestments || []);
+        }
+        if (window.renderTransactionsTable) {
+          window.renderTransactionsTable();
         }
         return true;
       } catch (err) {

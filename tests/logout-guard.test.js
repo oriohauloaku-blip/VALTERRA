@@ -30,13 +30,13 @@ function loadAuthRuntime({ sessionData, profileData }) {
   const authDashCode = fs.readFileSync(path.resolve('js/auth-dashboard.js'), 'utf8');
 
   const sess = makeBackingStore({
-    'sb-tnqckqezqbumqdriwcsx-auth-token': '{"access_token":"tok_123"}',
+    'sb-nhindofyuxoyojanqrib-auth-token': '{"access_token":"tok_123"}',
     valterra_session_active: 'true',
     valterra_active_user_id: 'usr-1',
     valterra_prev_view: 'dashboard'
   });
   const local = makeBackingStore({
-    'sb-tnqckqezqbumqdriwcsx-auth-token': '{"access_token":"tok_123"}'
+    'sb-nhindofyuxoyojanqrib-auth-token': '{"access_token":"tok_123"}'
   });
 
   const navCalls = [];
@@ -169,8 +169,8 @@ test('handleInstLogout clears tokens immediately, locks dashboard, and blocks re
   env.windowObj.handleInstLogout();
 
   // Synchronous clearance of auth keys and state (before async network logout completes)
-  assert.equal(env.sess.data.has('sb-tnqckqezqbumqdriwcsx-auth-token'), false);
-  assert.equal(env.local.data.has('sb-tnqckqezqbumqdriwcsx-auth-token'), false);
+  assert.equal(env.sess.data.has('sb-nhindofyuxoyojanqrib-auth-token'), false);
+  assert.equal(env.local.data.has('sb-nhindofyuxoyojanqrib-auth-token'), false);
   assert.equal(env.sess.data.get('valterra_logged_out'), 'true');
   assert.equal(env.sess.data.get('valterra_session_active'), undefined);
   assert.equal(env.sess.data.get('valterra_prev_view'), undefined);

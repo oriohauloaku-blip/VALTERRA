@@ -1,7 +1,15 @@
 // Vercel Serverless Function: /api/admin-users
 // Securely retrieves, updates, and manages registered investor accounts from Supabase using server-side credentials.
 
-import { guardAdminUsers, mutatePlatformState } from '../server/core.js';
+import {
+  guardAdminUsers,
+  mutatePlatformState,
+  resolveSupabaseUrl,
+  getUnifiedPendingQueue,
+  syncUnifiedPendingQueue,
+  resetUnifiedPendingQueue,
+  deleteUnifiedQueueItem
+} from '../server/core.js';
 
 // Every request is authenticated first (see server/core.js authorizeAdminUsersRequest).
 export default async function handler(req, res) {
@@ -22,10 +30,10 @@ export default async function handler(req, res) {
     return res.status(gate.status).json(gate.body);
   }
   req.body = gate.body;
-  return legacyHandler(req, res);
+  return legacyHandler(req, res, gate.caller);
 }
 
-async function legacyHandler(req, res) {
+async function legacyHandler(req, res, caller) {
   res.setHeader('Access-Control-Allow-Credentials', 'true');
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET,OPTIONS,PATCH,POST,DELETE');
@@ -38,7 +46,7 @@ async function legacyHandler(req, res) {
     return res.status(200).end();
   }
 
-  const supabaseUrl = process.env.VITE_SUPABASE_URL || 'https://tnqckqezqbumqdriwcsx.supabase.co';
+  const supabaseUrl = resolveSupabaseUrl(process.env);
   const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
   if (!serviceKey) {
     return res.status(500).json({ success: false, error: 'Server is not configured: SUPABASE_SERVICE_ROLE_KEY is missing' });
@@ -282,44 +290,27 @@ async function legacyHandler(req, res) {
       }
     }
 
-    // 3a. Get Pending Action Queue from Database
+    // 3a. Get Pending Action Queue from Database (unified with PLATFORM_STATE)
     if (action === 'get_pending_queue') {
       if (!isAuthorizedAdmin()) {
         return res.status(401).json({ success: false, error: 'Unauthorized' });
       }
       try {
-        const qRes = await fetch(`${supabaseUrl}/rest/v1/pending_action_queue?select=*&order=created_at.desc`, {
-          headers: { 'apikey': serviceKey, 'Authorization': `Bearer ${serviceKey}` }
-        });
-        if (qRes.ok) {
-          const queue = await qRes.json();
-          return res.status(200).json({ success: true, queue: Array.isArray(queue) ? queue : [] });
-        }
-        return res.status(200).json({ success: true, queue: [] });
+        const queue = await getUnifiedPendingQueue({ url: supabaseUrl, serviceKey });
+        return res.status(200).json({ success: true, queue });
       } catch (err) {
         return res.status(500).json({ success: false, error: err.message });
       }
     }
 
-    // 3b. Sync / Push to Pending Action Queue Table
+    // 3b. Sync / Push to Pending Action Queue Table & PLATFORM_STATE
     if (action === 'sync_pending_queue') {
       if (!isAuthorizedAdmin()) {
         return res.status(401).json({ success: false, error: 'Unauthorized' });
       }
       try {
         const { items } = body;
-        if (Array.isArray(items) && items.length > 0) {
-          await fetch(`${supabaseUrl}/rest/v1/pending_action_queue`, {
-            method: 'POST',
-            headers: {
-              'apikey': serviceKey,
-              'Authorization': `Bearer ${serviceKey}`,
-              'Content-Type': 'application/json',
-              'Prefer': 'resolution=merge-duplicates'
-            },
-            body: JSON.stringify(items)
-          });
-        }
+        await syncUnifiedPendingQueue({ url: supabaseUrl, serviceKey }, items, caller);
         return res.status(200).json({ success: true, message: 'Queue synchronized' });
       } catch (err) {
         return res.status(500).json({ success: false, error: err.message });
@@ -332,46 +323,21 @@ async function legacyHandler(req, res) {
         return res.status(401).json({ success: false, error: 'Unauthorized' });
       }
       try {
-        // Call RPC reset_pending_action_queue or fallback delete all
-        const rpcRes = await fetch(`${supabaseUrl}/rest/v1/rpc/reset_pending_action_queue`, {
-          method: 'POST',
-          headers: { 'apikey': serviceKey, 'Authorization': `Bearer ${serviceKey}`, 'Content-Type': 'application/json' },
-          body: JSON.stringify({})
-        });
-        if (!rpcRes.ok) {
-          await fetch(`${supabaseUrl}/rest/v1/pending_action_queue?status=eq.Pending`, {
-            method: 'DELETE',
-            headers: { 'apikey': serviceKey, 'Authorization': `Bearer ${serviceKey}` }
-          });
-        }
-        try {
-          await mutatePlatformState({ url: supabaseUrl, serviceKey }, (current) => {
-            const isNotPending = (r) => r && String(r.status || '').toLowerCase() !== 'pending';
-            if (Array.isArray(current.platformDeposits)) current.platformDeposits = current.platformDeposits.filter(isNotPending);
-            if (Array.isArray(current.pendingDeposits)) current.pendingDeposits = current.pendingDeposits.filter(isNotPending);
-            if (Array.isArray(current.platformWithdrawals)) current.platformWithdrawals = current.platformWithdrawals.filter(isNotPending);
-            if (Array.isArray(current.pendingWithdrawals)) current.pendingWithdrawals = current.pendingWithdrawals.filter(isNotPending);
-          });
-        } catch (stateErr) {}
+        await resetUnifiedPendingQueue({ url: supabaseUrl, serviceKey });
         return res.status(200).json({ success: true, message: 'Pending Action Queue reset successfully' });
       } catch (err) {
         return res.status(500).json({ success: false, error: err.message });
       }
     }
 
-    // 3d. Delete single Pending Action Queue row
+    // 3d. Delete single Pending Action Queue row & tombstone in PLATFORM_STATE
     if (action === 'delete_pending_queue_item') {
       if (!isAuthorizedAdmin()) {
         return res.status(401).json({ success: false, error: 'Unauthorized' });
       }
       try {
         const targetId = body.id;
-        if (targetId) {
-          await fetch(`${supabaseUrl}/rest/v1/pending_action_queue?id=eq.${encodeURIComponent(targetId)}`, {
-            method: 'DELETE',
-            headers: { 'apikey': serviceKey, 'Authorization': `Bearer ${serviceKey}` }
-          });
-        }
+        await deleteUnifiedQueueItem({ url: supabaseUrl, serviceKey }, targetId, caller);
         return res.status(200).json({ success: true, deletedId: targetId || null });
       } catch (err) {
         return res.status(500).json({ success: false, error: err.message });

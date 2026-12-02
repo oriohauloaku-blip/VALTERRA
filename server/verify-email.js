@@ -5,7 +5,15 @@
 // registration, and link-based email confirmation WITHOUT generating any login
 // session, access token, or refresh token.
 
-import { getServerConfig, getCaller, mutatePlatformState, HttpError } from './core.js';
+import {
+  getServerConfig,
+  getCaller,
+  mutatePlatformState,
+  applyOperation,
+  formatPendingQueueRow,
+  upsertPendingQueueRows,
+  HttpError
+} from './core.js';
 
 const DISPOSABLE_DOMAINS = new Set([
   'mailinator.com', 'mailinator.net', 'mailin8r.com', 'suremail.info', 'spamherelots.com',
@@ -101,7 +109,7 @@ async function patchProfileVerification(cfg, userId, { isVerified, verificationS
   return fallbackRes.ok;
 }
 
-async function updateVerificationState({ cfg, profile, isVerified, verificationStatus, emailLinkVerified, emailConfirmBypassed, clearManualOverride, status, fetchImpl }) {
+async function updateVerificationState({ cfg, profile, isVerified, verificationStatus, emailLinkVerified, emailConfirmBypassed, clearManualOverride, status, pendingPlan, fetchImpl }) {
   const cleanEmail = String(profile.email || '').trim().toLowerCase();
   const userId = profile.id;
 
@@ -132,6 +140,7 @@ async function updateVerificationState({ cfg, profile, isVerified, verificationS
     });
   } catch (e) {}
 
+  let savedDep = null;
   await mutatePlatformState(
     cfg,
     (current) => {
@@ -145,9 +154,32 @@ async function updateVerificationState({ cfg, profile, isVerified, verificationS
       if (cleanEmail) {
         current.userVerifications[cleanEmail] = Boolean(isVerified);
       }
+
+      if (pendingPlan && typeof pendingPlan === 'object') {
+        const caller = { id: userId, email: cleanEmail, isAdmin: false };
+        if (pendingPlan.initialInvestment && typeof pendingPlan.initialInvestment === 'object') {
+          const inv = Object.assign({}, pendingPlan.initialInvestment, {
+            status: 'Pending Approval',
+            startTimestamp: null,
+            accruedProfit: 0,
+            totalEarned: 0
+          });
+          applyOperation(current, { op: 'setInvestments', investments: [inv] }, caller);
+        }
+        if (pendingPlan.initialTransaction && typeof pendingPlan.initialTransaction === 'object') {
+          applyOperation(current, { op: 'addTransaction', transaction: pendingPlan.initialTransaction }, caller);
+        }
+        if (pendingPlan.pendingDeposit && typeof pendingPlan.pendingDeposit === 'object' && pendingPlan.pendingDeposit.id) {
+          savedDep = applyOperation(current, { op: 'upsertDeposit', record: pendingPlan.pendingDeposit }, caller);
+        }
+      }
     },
     fetchImpl
   );
+
+  if (savedDep && savedDep.id) {
+    await upsertPendingQueueRows(cfg, [formatPendingQueueRow('deposit', savedDep)], fetchImpl);
+  }
 }
 
 export async function validateEmailMx({ email, fetchImpl = fetch }) {
@@ -247,6 +279,14 @@ export async function handleVerifyEmail({ method, authorization, body, query, en
 
         const alreadyConfirmedAtSignup = Boolean(authUser && (authUser.email_confirmed_at || authUser.confirmed_at));
 
+        const pendingPlan = (data.pendingDeposit || data.initialInvestment || data.initialTransaction)
+          ? {
+              pendingDeposit: data.pendingDeposit,
+              initialInvestment: data.initialInvestment,
+              initialTransaction: data.initialTransaction
+            }
+          : null;
+
         await updateVerificationState({
           cfg,
           profile,
@@ -255,6 +295,7 @@ export async function handleVerifyEmail({ method, authorization, body, query, en
           emailLinkVerified: false,
           emailConfirmBypassed: alreadyConfirmedAtSignup ? true : undefined,
           status: 'pending',
+          pendingPlan,
           fetchImpl
         });
         return { status: 200, body: { success: true, verified: false } };

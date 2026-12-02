@@ -1,7 +1,7 @@
 // Vercel Serverless Function: /api/update-wallet
 // Securely updates cryptocurrency deposit addresses and QR codes in Supabase system_wallets using server-side credentials.
 
-import { guardAdminOnly } from '../server/core.js';
+import { guardAdminOnly, resolveSupabaseUrl } from '../server/core.js';
 
 export default async function handler(req, res) {
   if (req.method !== 'OPTIONS') {
@@ -48,7 +48,7 @@ async function legacyHandler(req, res) {
       return res.status(400).json({ success: false, error: 'Missing currency symbol (e.g. BTC, ETH)' });
     }
 
-    const supabaseUrl = process.env.VITE_SUPABASE_URL || 'https://tnqckqezqbumqdriwcsx.supabase.co';
+    const supabaseUrl = resolveSupabaseUrl(process.env);
     const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
 
     const patchBody = {

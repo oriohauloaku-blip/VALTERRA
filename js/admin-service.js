@@ -13,7 +13,7 @@
     try {
       if (typeof window === 'undefined' || !window.localStorage) return;
       Object.keys(window.localStorage).forEach(key => {
-        if (key && (key.startsWith('valterra_') || key.startsWith('arvexis_') || key.startsWith('sb-tnqckqezqbumqdriwcsx-'))) {
+        if (key && (key.startsWith('valterra_') || key.startsWith('arvexis_') || key.startsWith('sb-nhindofyuxoyojanqrib-') || key.startsWith('sb-tnqckqezqbumqdriwcsx-'))) {
           window.localStorage.removeItem(key);
         }
       });
@@ -137,9 +137,19 @@
     return Math.max(Number(u.profitVal || 0), contractProfit);
   };
 
+  // Serialize all /api/platform-state writes to prevent concurrent CAS contention
+  let platformOpTail = Promise.resolve();
+  const applyPlatformSerialized = (ops) => {
+    if (!window.valterraPlatform) return Promise.resolve(null);
+    const run = () => window.valterraPlatform.apply(ops);
+    const next = platformOpTail.then(run, run);
+    platformOpTail = next.catch(() => null);
+    return next;
+  };
+
   const pushUserInvestmentsToSupabase = async (id, email, investments) => {
     if (!window.valterraPlatform || !Array.isArray(investments)) return;
-    await window.valterraPlatform.apply({
+    await applyPlatformSerialized({
       op: 'setInvestments',
       userId: id || '',
       email: email || '',
@@ -359,8 +369,16 @@
     }
   };
 
+  const normalizeQueueStatus = (status) => {
+    const s = String(status || '').trim().toLowerCase();
+    if (s === 'completed' || s === 'approved' || s === 'settled') return 'Completed';
+    if (s === 'rejected' || s === 'declined') return 'Rejected';
+    return 'Pending';
+  };
+
   const formatQueueItem = (kind, r) => {
     const isWd = (kind === 'withdrawal');
+    const normStatus = normalizeQueueStatus(r.status);
     return {
       id: r.id,
       item_type: isWd ? 'withdrawal' : 'deposit',
@@ -374,15 +392,16 @@
       tx_hash: isWd ? null : (r.txHash || ''),
       dest_address: isWd ? (r.destAddress || r.destination || null) : null,
       plan_name: isWd ? null : (r.planName || 'Investment Plan'),
-      status: r.status || 'Pending',
-      settled_at: (r.status === 'Completed' || r.status === 'Rejected') ? new Date().toISOString() : null,
+      status: normStatus,
+      settled_at: (normStatus === 'Completed' || normStatus === 'Rejected') ? new Date().toISOString() : null,
       notes: JSON.stringify({
         customId: r.id,
         contractId: r.contractId || '',
         userName: r.userName || 'Valterra Investor',
         userEmail: r.userEmail || '',
         coinAmountStr: r.coinAmount || '',
-        fundingMethod: r.fundingMethod || 'crypto'
+        fundingMethod: r.fundingMethod || (r.network === 'Account Balance' ? 'balance' : 'crypto'),
+        planName: isWd ? '' : (r.planName || '')
       })
     };
   };
@@ -463,16 +482,19 @@
 
   // Send ONE changed deposit or withdrawal to the server. Never upload a whole
   // local list: another device's list is different, and that would erase records.
-  const pushPendingTransactionsToSupabase = async (kind, record) => {
+  const pushPendingTransactionsToSupabase = async (kind, record, opts) => {
     if (!record || !record.id) return;
     const queue = kind === 'withdrawal' ? 'withdrawal' : 'deposit';
     const op = queue === 'withdrawal' ? 'upsertWithdrawal' : 'upsertDeposit';
     if (window.valterraPlatform) {
       markQueued(queue, record.id);
-      const res = await window.valterraPlatform.apply({ op, record });
+      const res = await applyPlatformSerialized({ op, record });
       if (isFinalAnswer(res)) markSent(queue, record.id);
     }
-    syncSingleItemToPendingQueue(queue, record);
+    await syncSingleItemToPendingQueue(queue, record);
+    if ((!opts || !opts.silentBroadcast) && window.valterraBroadcast) {
+      window.valterraBroadcast('action_queue_updated', { id: record.id, synced: true });
+    }
   };
 
   const INITIAL_SEED_DELETED_DEPOSITS = ['DEP-8841-BTC', 'DEP-9042-USDT', 'DEP-9183-ETH', 'DEP-7721-BTC'];
@@ -802,7 +824,7 @@
         u.transactions.unshift(txObj);
         this.saveUsers();
         if (window.valterraPlatform && txObj) {
-          window.valterraPlatform.apply({ op: 'addTransaction', userId: u.id, email: u.email || '', transaction: txObj });
+          applyPlatformSerialized({ op: 'addTransaction', userId: u.id, email: u.email || '', transaction: txObj });
         }
         if (window.syncActiveInvestorState) {
           window.syncActiveInvestorState();
@@ -1031,21 +1053,23 @@
           }
         }
 
-        if (queue && Array.isArray(queue) && queue.length > 0) {
+        if (Array.isArray(queue)) {
           const deletedDepIds = new Set(getDeletedDepositIds());
           const deletedWdIds = new Set(getDeletedWithdrawalIds());
           const deps = [];
           const wds = [];
+          const queueIds = new Set();
           queue.forEach(item => {
-            const isCompleted = (item.status === 'Completed');
-            const isRejected = (item.status === 'Rejected');
-            const statusStr = isCompleted ? 'Completed' : (isRejected ? 'Rejected' : 'Pending');
+            if (!item || !item.id) return;
+            const statusStr = normalizeQueueStatus(item.status);
 
             let customId = item.id;
             let userName = item.user_name || 'Valterra Investor';
             let userEmail = item.user_email || '';
             let coinAmountStr = '';
             let contractId = null;
+            let fundingMethod = item.network === 'Account Balance' ? 'balance' : 'crypto';
+            let planName = item.plan_name || 'Investment Plan';
 
             if (item.notes && typeof item.notes === 'string' && item.notes.startsWith('{')) {
               try {
@@ -1055,10 +1079,17 @@
                 if (parsed.userName) userName = parsed.userName;
                 if (parsed.userEmail) userEmail = parsed.userEmail;
                 if (parsed.coinAmountStr) coinAmountStr = parsed.coinAmountStr;
+                if (parsed.fundingMethod) fundingMethod = parsed.fundingMethod;
+                if (parsed.planName && !item.plan_name) planName = parsed.planName;
               } catch (e) {}
             }
+            queueIds.add(customId);
 
-            if (item.item_type === 'deposit' || (customId && customId.startsWith('DEP'))) {
+            const isWd = item.item_type === 'withdrawal' || (customId && String(customId).startsWith('WD'));
+            const isDepOrInv = item.item_type === 'deposit' || item.item_type === 'investment' ||
+              (customId && (String(customId).startsWith('DEP') || String(customId).startsWith('INV')));
+
+            if (isDepOrInv && !isWd) {
               if (deletedDepIds.has(customId)) return;
               deps.push({
                 id: customId,
@@ -1071,11 +1102,12 @@
                 usdAmount: Number(item.amount) || 0,
                 network: item.network || 'Bitcoin Network',
                 txHash: item.tx_hash || '',
-                planName: item.plan_name || 'Investment Plan',
+                planName: planName,
+                fundingMethod: fundingMethod,
                 status: statusStr,
                 date: item.created_at ? new Date(item.created_at).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) : 'Today'
               });
-            } else if (item.item_type === 'withdrawal' || (customId && customId.startsWith('WD'))) {
+            } else if (isWd) {
               if (deletedWdIds.has(customId)) return;
               wds.push({
                 id: customId,
@@ -1093,34 +1125,61 @@
             }
           });
 
+          const isAdmin = typeof window.isAdminAuthenticated === 'function' && window.isAdminAuthenticated();
+
           // Merge without letting stale Pending rows overwrite Completed/Rejected server state
-          if (deps.length > 0) {
-            const currentDeps = this.getAllDeposits();
-            const depMap = new Map();
-            currentDeps.forEach(d => depMap.set(d.id, d));
-            deps.forEach(d => {
-              const existing = depMap.get(d.id);
-              if (!existing) {
-                depMap.set(d.id, d);
-              } else if (existing.status === 'Pending' && d.status !== 'Pending') {
-                depMap.set(d.id, { ...existing, ...d });
+          const currentDeps = this.getAllDeposits();
+          const depMap = new Map();
+          currentDeps.forEach(d => depMap.set(d.id, d));
+          const promoteToStateOps = [];
+
+          deps.forEach(d => {
+            const existing = depMap.get(d.id);
+            if (!existing) {
+              depMap.set(d.id, d);
+              if (isAdmin && window.valterraPlatform) {
+                promoteToStateOps.push({ op: 'upsertDeposit', record: d });
               }
-            });
-            this.saveDeposits(Array.from(depMap.values()));
-          }
-          if (wds.length > 0) {
-            const currentWds = this.getAllWithdrawals();
-            const wdMap = new Map();
-            currentWds.forEach(w => wdMap.set(w.id, w));
-            wds.forEach(w => {
-              const existing = wdMap.get(w.id);
-              if (!existing) {
-                wdMap.set(w.id, w);
-              } else if (existing.status === 'Pending' && w.status !== 'Pending') {
-                wdMap.set(w.id, { ...existing, ...w });
+            } else if (existing.status === 'Pending' && d.status !== 'Pending') {
+              depMap.set(d.id, { ...existing, ...d });
+            } else if (existing.status !== 'Pending' && d.status === 'Pending') {
+              // Keep authoritative processed status and repair stale pending_action_queue row
+              syncSingleItemToPendingQueue('deposit', existing);
+            }
+          });
+          // Backfill any PLATFORM_STATE pending deposits missing from pending_action_queue
+          currentDeps.forEach(d => {
+            if (d && d.id && String(d.status || '').toLowerCase() === 'pending' && !queueIds.has(d.id)) {
+              syncSingleItemToPendingQueue('deposit', d);
+            }
+          });
+          this.saveDeposits(Array.from(depMap.values()));
+
+          const currentWds = this.getAllWithdrawals();
+          const wdMap = new Map();
+          currentWds.forEach(w => wdMap.set(w.id, w));
+          wds.forEach(w => {
+            const existing = wdMap.get(w.id);
+            if (!existing) {
+              wdMap.set(w.id, w);
+              if (isAdmin && window.valterraPlatform) {
+                promoteToStateOps.push({ op: 'upsertWithdrawal', record: w });
               }
-            });
-            this.saveWithdrawals(Array.from(wdMap.values()));
+            } else if (existing.status === 'Pending' && w.status !== 'Pending') {
+              wdMap.set(w.id, { ...existing, ...w });
+            } else if (existing.status !== 'Pending' && w.status === 'Pending') {
+              syncSingleItemToPendingQueue('withdrawal', existing);
+            }
+          });
+          currentWds.forEach(w => {
+            if (w && w.id && String(w.status || '').toLowerCase() === 'pending' && !queueIds.has(w.id)) {
+              syncSingleItemToPendingQueue('withdrawal', w);
+            }
+          });
+          this.saveWithdrawals(Array.from(wdMap.values()));
+
+          if (promoteToStateOps.length > 0) {
+            applyPlatformSerialized(promoteToStateOps).catch(() => {});
           }
         }
       } catch (err) {
@@ -1484,6 +1543,7 @@
           sessionStorage.setItem('valterra_admin_last_activity', nowStr);
           window.showToast(`🔐 Welcome back, ${activeAdmin.name}! Connected to live database.`, 'success');
           startAdminInactivityTracker();
+          if (window.valterraLiveSync && window.valterraLiveSync.ensure) window.valterraLiveSync.ensure();
           await window.syncAdminFromSupabase();
           window.showAdminConsoleView({ skipSync: true });
           if (window.updateHeaderAuthUI) window.updateHeaderAuthUI();
@@ -1973,6 +2033,11 @@
         window.valterraAdmin.saveUsers();
       }
 
+      // Reconcile any unqueued pending plan investments across synchronized users
+      if (typeof reconcilePendingPlanInvestments === 'function') {
+        reconcilePendingPlanInvestments();
+      }
+
       // 2. Fetch live system wallets from Supabase (server always wins)
       await syncSystemWalletsFromSupabase(sb);
     } catch (err) {
@@ -1982,6 +2047,9 @@
 
   window.showAdminConsoleView = function(options) {
     const skipSync = Boolean(options && options.skipSync);
+    if (window.valterraLiveSync && window.valterraLiveSync.ensure) {
+      window.valterraLiveSync.ensure();
+    }
     const fastStyle = document.getElementById('admin-auth-fast-persist');
     if (!fastStyle) {
       try {
@@ -2131,10 +2199,80 @@
     }
   };
 
+  // Ensure every Pending Approval plan investment has a corresponding Pending Action Queue item
+  function reconcilePendingPlanInvestments() {
+    if (!window.valterraAdmin) return;
+    const allKnownDeposits = window.valterraAdmin.getAllDeposits();
+    const allUsers = window.valterraAdmin.getAllUsers ? window.valterraAdmin.getAllUsers() : (window.valterraAdmin.users || []);
+    const existingContractIds = new Set(allKnownDeposits.map(d => d.contractId).filter(Boolean));
+    const existingDepIds = new Set(allKnownDeposits.map(d => d.id));
+    const deletedDepIds = new Set(getDeletedDepositIds ? getDeletedDepositIds() : []);
+    let addedAny = false;
+
+    allUsers.forEach(u => {
+      const investments = (Array.isArray(u.activeInvestments) && u.activeInvestments.length > 0)
+        ? u.activeInvestments
+        : (getStoredUserInvestments(u.id) || getStoredUserInvestments(u.email) || []);
+
+      investments.forEach(inv => {
+        if (!inv) return;
+        const st = String(inv.status || '').toLowerCase();
+        if (st !== 'pending approval' && st !== 'pending' && st !== 'pending verification') return;
+        if (inv.id && existingContractIds.has(inv.id)) return;
+
+        const invAmt = Number(inv.amount || 0);
+        const alreadyMatched = allKnownDeposits.some(d =>
+          d &&
+          ((u.id && d.userId === u.id) || (u.email && d.userEmail && d.userEmail.toLowerCase() === u.email.toLowerCase())) &&
+          d.planName === inv.planName &&
+          Number(d.usdAmount) === invAmt &&
+          (!inv.txHash || !d.txHash || d.txHash === inv.txHash)
+        );
+        if (alreadyMatched) {
+          if (inv.id) existingContractIds.add(inv.id);
+          return;
+        }
+
+        const cleanInvKey = inv.id ? String(inv.id).replace(/[^A-Za-z0-9]/g, '') : String(Math.floor(1000 + Math.random() * 9000));
+        const synthId = 'DEP-PLAN-' + cleanInvKey;
+        if (existingDepIds.has(synthId) || deletedDepIds.has(synthId)) return;
+
+        const coin = inv.coin || 'BTC';
+        const synthDep = {
+          id: synthId,
+          contractId: inv.id,
+          planName: inv.planName || u.tier || 'Investment Plan',
+          userId: u.id,
+          userName: u.name || u.fullName || 'Valterra Investor',
+          userEmail: u.email || '',
+          coin: coin,
+          coinAmount: `$${invAmt.toLocaleString(undefined, {minimumFractionDigits:2})} (${coin})`,
+          usdAmount: invAmt,
+          network: (inv.fundingMethod === 'balance') ? 'Account Balance' : coin,
+          txHash: inv.txHash || ('0x' + Math.random().toString(16).substring(2, 10)),
+          status: 'Pending',
+          fundingMethod: inv.fundingMethod || 'crypto',
+          date: inv.startDate || new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
+        };
+
+        existingDepIds.add(synthId);
+        if (inv.id) existingContractIds.add(inv.id);
+        allKnownDeposits.unshift(synthDep);
+        addedAny = true;
+        pushPendingTransactionsToSupabase('deposit', synthDep, { silentBroadcast: true });
+      });
+    });
+
+    if (addedAny) {
+      window.valterraAdmin.saveDeposits(allKnownDeposits);
+    }
+  }
+
     // =========================================================================
   // OVERVIEW METRICS CONTROLLER & SETTLEMENT QUEUE
   // =========================================================================
   window.updateAdminOverviewMetrics = function() {
+    reconcilePendingPlanInvestments();
     const users = window.valterraAdmin.getAllUsers();
     const deposits = window.valterraAdmin.getAllDeposits();
     const withdrawals = window.valterraAdmin.getAllWithdrawals();
@@ -2201,55 +2339,11 @@
     if (!tbody) return;
     tbody.innerHTML = '';
 
+    reconcilePendingPlanInvestments();
+
     const allKnownDeposits = window.valterraAdmin.getAllDeposits();
     const deposits = allKnownDeposits.filter(d => (d.status || '').toLowerCase() === 'pending');
     const withdrawals = window.valterraAdmin.getAllWithdrawals().filter(w => (w.status || '').toLowerCase() === 'pending');
-
-    // Auto-synthesize & queue any pending plan investments across all registered users
-    const allUsers = window.valterraAdmin.getAllUsers ? window.valterraAdmin.getAllUsers() : (window.valterraAdmin.users || []);
-    const existingContractIds = new Set(allKnownDeposits.map(d => d.contractId).filter(Boolean));
-    const existingDepIds = new Set(allKnownDeposits.map(d => d.id));
-    const deletedDepIds = new Set(getDeletedDepositIds ? getDeletedDepositIds() : []);
-
-    allUsers.forEach(u => {
-      const investments = (Array.isArray(u.activeInvestments) && u.activeInvestments.length > 0)
-        ? u.activeInvestments
-        : (getStoredUserInvestments(u.id) || getStoredUserInvestments(u.email) || []);
-
-      investments.forEach(inv => {
-        if (inv && (inv.status === 'Pending Approval' || inv.status === 'Pending' || inv.status === 'Pending Verification')) {
-          if (!existingContractIds.has(inv.id)) {
-            const synthId = 'DEP-PLAN-' + (inv.id ? inv.id.replace(/[^0-9]/g, '') : Math.floor(1000 + Math.random() * 9000));
-            if (!existingDepIds.has(synthId) && !deletedDepIds.has(synthId)) {
-              const synthDep = {
-                id: synthId,
-                contractId: inv.id,
-                planName: inv.planName || u.tier || 'Investment Plan',
-                userId: u.id,
-                userName: u.name || u.fullName || 'Valterra Investor',
-                userEmail: u.email || '',
-                coin: inv.coin || 'BTC',
-                coinAmount: `$${Number(inv.amount || 0).toLocaleString(undefined, {minimumFractionDigits:2})} (${inv.coin || 'BTC'})`,
-                usdAmount: Number(inv.amount || 0),
-                network: (inv.fundingMethod === 'balance') ? 'Account Balance' : (inv.coin || 'BTC'),
-                txHash: inv.txHash || ('0x' + Math.random().toString(16).substring(2, 10)),
-                status: 'Pending',
-                fundingMethod: inv.fundingMethod || 'crypto',
-                date: inv.startDate || new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
-              };
-              deposits.unshift(synthDep);
-              existingDepIds.add(synthId);
-              existingContractIds.add(inv.id);
-              if (!allKnownDeposits.some(d => d.id === synthId)) {
-                allKnownDeposits.unshift(synthDep);
-                window.valterraAdmin.saveDeposits(allKnownDeposits);
-                pushPendingTransactionsToSupabase('deposit', synthDep);
-              }
-            }
-          }
-        }
-      });
-    });
 
     const totalPending = deposits.length + withdrawals.length;
 
@@ -2833,6 +2927,7 @@
   // DEPOSIT APPROVALS & REJECTIONS
   // =========================================================================
   window.renderAdminDepositsTable = function() {
+    reconcilePendingPlanInvestments();
     const tbody = document.getElementById('adminDepositsTableBody');
     if (!tbody) return;
     tbody.innerHTML = '';
@@ -2968,7 +3063,12 @@
 
       if (isPlanDep) {
         if (!Array.isArray(u.activeInvestments)) u.activeInvestments = [];
-        const existingIdx = u.activeInvestments.findIndex(inv => inv.id === item.contractId || inv.planName === planName);
+        let existingIdx = item.contractId
+          ? u.activeInvestments.findIndex(inv => inv.id === item.contractId)
+          : -1;
+        if (existingIdx === -1) {
+          existingIdx = u.activeInvestments.findIndex(inv => inv.planName === planName && inv.status !== 'Active' && inv.status !== 'Compounding');
+        }
         if (existingIdx !== -1) {
           u.activeInvestments[existingIdx].status = 'Active';
           u.activeInvestments[existingIdx].startTimestamp = Date.now();
@@ -3773,8 +3873,11 @@
     if (window.syncActiveInvestorState) window.syncActiveInvestorState();
   });
 
-  // Expose deleted user checks globally
+  // Expose deleted user checks & serialized sync wait helper globally
   if (window.valterraAdmin) {
+    window.valterraAdmin.waitForPlatformSync = function() {
+      return platformOpTail.catch(() => null);
+    };
     window.valterraAdmin.isUserDeleted = function(idOrEmail) {
       if (!idOrEmail) return false;
       const list = getDeletedUserIds();

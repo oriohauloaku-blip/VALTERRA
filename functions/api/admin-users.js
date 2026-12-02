@@ -1,7 +1,15 @@
 // Cloudflare Pages Function: /api/admin-users
 // Securely retrieves, updates, and permanently deletes registered investor accounts from Supabase using the service role key.
 
-import { guardAdminUsers, mutatePlatformState } from '../../server/core.js';
+import {
+  guardAdminUsers,
+  mutatePlatformState,
+  resolveSupabaseUrl,
+  getUnifiedPendingQueue,
+  syncUnifiedPendingQueue,
+  resetUnifiedPendingQueue,
+  deleteUnifiedQueueItem
+} from '../../server/core.js';
 
 // Every request is authenticated first (see server/core.js authorizeAdminUsersRequest).
 // The legacy handlers below receive a rebuilt request carrying only the allowed body.
@@ -27,7 +35,7 @@ function guarded(legacy) {
       headers: request.headers,
       body: hasBody ? JSON.stringify(gate.body || {}) : undefined
     });
-    return legacy(Object.assign({}, context, { request: forwarded }));
+    return legacy(Object.assign({}, context, { request: forwarded, caller: gate.caller }));
   };
 }
 
@@ -39,7 +47,7 @@ export const onRequestDelete = guarded(legacyDelete);
 
 async function legacyGet(context) {
   try {
-    const supabaseUrl = context.env?.VITE_SUPABASE_URL || 'https://tnqckqezqbumqdriwcsx.supabase.co';
+    const supabaseUrl = resolveSupabaseUrl(context.env);
     const serviceKey = context.env?.SUPABASE_SERVICE_ROLE_KEY;
 
     const sbRes = await fetch(`${supabaseUrl}/rest/v1/profiles?select=*&order=created_at.desc`, {
@@ -73,7 +81,7 @@ async function legacyGet(context) {
 
 async function legacyPatch(context) {
   try {
-    const supabaseUrl = context.env?.VITE_SUPABASE_URL || 'https://tnqckqezqbumqdriwcsx.supabase.co';
+    const supabaseUrl = resolveSupabaseUrl(context.env);
     const serviceKey = context.env?.SUPABASE_SERVICE_ROLE_KEY;
 
     const body = await context.request.json().catch(() => ({}));
@@ -182,7 +190,7 @@ async function legacyPatch(context) {
 
 async function legacyPost(context) {
   try {
-    const supabaseUrl = context.env?.VITE_SUPABASE_URL || 'https://tnqckqezqbumqdriwcsx.supabase.co';
+    const supabaseUrl = resolveSupabaseUrl(context.env);
     const serviceKey = context.env?.SUPABASE_SERVICE_ROLE_KEY;
 
     const body = await context.request.json().catch(() => ({}));
@@ -190,11 +198,8 @@ async function legacyPost(context) {
 
     // Pending Action Queue handlers (admin-only, pre-verified by guardAdminUsers)
     if (action === 'get_pending_queue') {
-      const qRes = await fetch(`${supabaseUrl}/rest/v1/pending_action_queue?select=*&order=created_at.desc`, {
-        headers: { 'apikey': serviceKey, 'Authorization': `Bearer ${serviceKey}` }
-      });
-      const queue = qRes.ok ? await qRes.json().catch(() => []) : [];
-      return new Response(JSON.stringify({ success: true, queue: Array.isArray(queue) ? queue : [] }), {
+      const queue = await getUnifiedPendingQueue({ url: supabaseUrl, serviceKey });
+      return new Response(JSON.stringify({ success: true, queue }), {
         status: 200,
         headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' }
       });
@@ -202,18 +207,7 @@ async function legacyPost(context) {
 
     if (action === 'sync_pending_queue') {
       const { items } = body || {};
-      if (Array.isArray(items) && items.length > 0) {
-        await fetch(`${supabaseUrl}/rest/v1/pending_action_queue`, {
-          method: 'POST',
-          headers: {
-            'apikey': serviceKey,
-            'Authorization': `Bearer ${serviceKey}`,
-            'Content-Type': 'application/json',
-            'Prefer': 'resolution=merge-duplicates'
-          },
-          body: JSON.stringify(items)
-        });
-      }
+      await syncUnifiedPendingQueue({ url: supabaseUrl, serviceKey }, items, context.caller);
       return new Response(JSON.stringify({ success: true, message: 'Queue synchronized' }), {
         status: 200,
         headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' }
@@ -221,26 +215,7 @@ async function legacyPost(context) {
     }
 
     if (action === 'reset_pending_queue') {
-      const rpcRes = await fetch(`${supabaseUrl}/rest/v1/rpc/reset_pending_action_queue`, {
-        method: 'POST',
-        headers: { 'apikey': serviceKey, 'Authorization': `Bearer ${serviceKey}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({})
-      });
-      if (!rpcRes.ok) {
-        await fetch(`${supabaseUrl}/rest/v1/pending_action_queue?status=eq.Pending`, {
-          method: 'DELETE',
-          headers: { 'apikey': serviceKey, 'Authorization': `Bearer ${serviceKey}` }
-        });
-      }
-      try {
-        await mutatePlatformState({ url: supabaseUrl, serviceKey }, (current) => {
-          const isNotPending = (r) => r && String(r.status || '').toLowerCase() !== 'pending';
-          if (Array.isArray(current.platformDeposits)) current.platformDeposits = current.platformDeposits.filter(isNotPending);
-          if (Array.isArray(current.pendingDeposits)) current.pendingDeposits = current.pendingDeposits.filter(isNotPending);
-          if (Array.isArray(current.platformWithdrawals)) current.platformWithdrawals = current.platformWithdrawals.filter(isNotPending);
-          if (Array.isArray(current.pendingWithdrawals)) current.pendingWithdrawals = current.pendingWithdrawals.filter(isNotPending);
-        });
-      } catch (stateErr) {}
+      await resetUnifiedPendingQueue({ url: supabaseUrl, serviceKey });
       return new Response(JSON.stringify({ success: true, message: 'Pending Action Queue reset successfully' }), {
         status: 200,
         headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' }
@@ -248,12 +223,7 @@ async function legacyPost(context) {
     }
 
     if (action === 'delete_pending_queue_item') {
-      if (id) {
-        await fetch(`${supabaseUrl}/rest/v1/pending_action_queue?id=eq.${encodeURIComponent(id)}`, {
-          method: 'DELETE',
-          headers: { 'apikey': serviceKey, 'Authorization': `Bearer ${serviceKey}` }
-        });
-      }
+      await deleteUnifiedQueueItem({ url: supabaseUrl, serviceKey }, id, context.caller);
       return new Response(JSON.stringify({ success: true, deletedId: id || null }), {
         status: 200,
         headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' }
@@ -383,7 +353,7 @@ async function legacyPost(context) {
 
 async function legacyDelete(context) {
   try {
-    const supabaseUrl = context.env?.VITE_SUPABASE_URL || 'https://tnqckqezqbumqdriwcsx.supabase.co';
+    const supabaseUrl = resolveSupabaseUrl(context.env);
     const serviceKey = context.env?.SUPABASE_SERVICE_ROLE_KEY;
 
     const url = new URL(context.request.url);

@@ -33,11 +33,11 @@ const getEnvVar = (key, fallback = '') => {
 
 export const supabaseUrl = sanitizeUrl(
   getEnvVar('NEXT_PUBLIC_SUPABASE_URL') ||
-  getEnvVar('VITE_SUPABASE_URL', 'https://tnqckqezqbumqdriwcsx.supabase.co')
+  getEnvVar('VITE_SUPABASE_URL', 'https://nhindofyuxoyojanqrib.supabase.co')
 );
 export const supabaseAnonKey =
   getEnvVar('NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY') ||
-  getEnvVar('VITE_SUPABASE_ANON_KEY', 'sb_publishable_u28gDiiTMIL56FnRD-bb9w_qTl8REVW');
+  getEnvVar('VITE_SUPABASE_ANON_KEY', 'sb_publishable_vkKHDjxRNwKAVL4cjD_QMw_-IE29npr');
 
 let clientInstance = null;
 

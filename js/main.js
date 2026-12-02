@@ -2050,6 +2050,7 @@ window.updateModalInvestCalculation = () => {
         confirmBtn.disabled = false;
         confirmBtn.style.opacity = '1';
         confirmBtn.innerHTML = '<i class="fas fa-check-circle"></i> Confirm & Activate Investment';
+        confirmBtn.onclick = () => window.executeBalanceInvestment();
       }
       if (noticeEl) noticeEl.innerHTML = `<span style="color:#0C855B; font-weight:600;">Ready to deploy from liquid balance</span>`;
     } else if (amt < plan.min) {
@@ -2058,6 +2059,7 @@ window.updateModalInvestCalculation = () => {
         confirmBtn.disabled = true;
         confirmBtn.style.opacity = '0.6';
         confirmBtn.innerHTML = `Minimum is $${plan.min.toLocaleString()}`;
+        confirmBtn.onclick = null;
       }
       if (noticeEl) noticeEl.innerHTML = `<span style="color:#EF4444;">Minimum required: $${plan.min.toLocaleString()}</span>`;
     } else {
@@ -2361,13 +2363,17 @@ window.executeCryptoInvestment = () => {
 window.loginToInvest = (targetView = 'signin', extra) => {
   const plan = window.activeInvestModalState || {};
   const amt = parseFloat(document.getElementById('modalInvestAmountInput')?.value) || plan.defaultVal || 1000;
+  const cryptoPaneVisible = document.getElementById('fundPaneCrypto')?.style.display !== 'none';
+  const fundingMethod = extra?.fundingMethod || (cryptoPaneVisible ? 'crypto' : 'crypto');
+  const coin = extra?.coin || document.getElementById('modalCryptoCoinSelect')?.value || 'BTC';
+  const txHash = extra?.txHash || document.getElementById('modalCryptoTxHash')?.value.trim() || '';
 
   window.pendingInvestment = {
     planName: plan.name || 'Bronze Plan (10% Daily)',
     amount: amt,
-    fundingMethod: extra?.fundingMethod || 'crypto',
-    coin: extra?.coin || 'BTC',
-    txHash: extra?.txHash || ''
+    fundingMethod,
+    coin,
+    txHash
   };
 
   try {

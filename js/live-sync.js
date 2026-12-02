@@ -41,7 +41,11 @@
         .then(() => window.refreshAdminViews && window.refreshAdminViews())
         .catch(() => {});
     } else if (mode === 'investor' && window.refreshInvestorFromServer) {
-      window.refreshInvestorFromServer({ force: true }).catch(() => {});
+      window.refreshInvestorFromServer({ force: true })
+        .then(() => {
+          if (window.renderTransactionsTable) window.renderTransactionsTable();
+        })
+        .catch(() => {});
     }
   };
 
@@ -123,6 +127,7 @@
       if (document.visibilityState === 'visible') ensureSubscription();
     });
     window.addEventListener('online', () => { channelKey = ''; ensureSubscription(); });
+    window.addEventListener('valterra_bus_event', () => ensureSubscription());
     ensureSubscription();
   }
 

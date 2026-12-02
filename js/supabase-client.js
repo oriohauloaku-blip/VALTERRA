@@ -19,12 +19,12 @@
     url: sanitizeUrl(
       window.ENV_SUPABASE_URL ||
       window.NEXT_PUBLIC_SUPABASE_URL ||
-      'https://tnqckqezqbumqdriwcsx.supabase.co'
+      'https://nhindofyuxoyojanqrib.supabase.co'
     ),
     anonKey:
       window.ENV_SUPABASE_ANON_KEY ||
       window.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ||
-      'sb_publishable_u28gDiiTMIL56FnRD-bb9w_qTl8REVW',
+      'sb_publishable_vkKHDjxRNwKAVL4cjD_QMw_-IE29npr',
   };
 
   // Expose config globally so it can be updated or inspected

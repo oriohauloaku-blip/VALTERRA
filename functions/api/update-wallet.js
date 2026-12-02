@@ -12,7 +12,7 @@ export async function onRequestOptions() {
   });
 }
 
-import { guardAdminOnly } from '../../server/core.js';
+import { guardAdminOnly, resolveSupabaseUrl } from '../../server/core.js';
 
 // Administrators only.
 export async function onRequestPost(context) {
@@ -69,7 +69,7 @@ async function legacyPost(context) {
       });
     }
 
-    const supabaseUrl = context.env?.VITE_SUPABASE_URL || 'https://tnqckqezqbumqdriwcsx.supabase.co';
+    const supabaseUrl = resolveSupabaseUrl(context.env);
     const serviceKey = context.env?.SUPABASE_SERVICE_ROLE_KEY;
 
     const patchBody = {

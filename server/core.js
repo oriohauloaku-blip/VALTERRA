@@ -3,7 +3,7 @@
 // The Supabase service-role key lives only here, read from the host environment.
 // It must never be shipped to the browser.
 
-const DEFAULT_SUPABASE_URL = 'https://tnqckqezqbumqdriwcsx.supabase.co';
+const DEFAULT_SUPABASE_URL = 'https://nhindofyuxoyojanqrib.supabase.co';
 const PLATFORM_STATE_SYMBOL = 'PLATFORM_STATE';
 const MAX_RECORD_BYTES = 16 * 1024;
 const MAX_INVESTMENTS = 200;
@@ -21,11 +21,20 @@ export class HttpError extends Error {
 // Configuration
 // --------------------------------------------------------------------------
 
-export function getServerConfig(env = {}) {
-  const url = String(env.VITE_SUPABASE_URL || env.SUPABASE_URL || DEFAULT_SUPABASE_URL)
+/**
+ * Resolve the configured Supabase project base URL from server environment variables.
+ */
+export function resolveSupabaseUrl(env = {}) {
+  return String(
+    env.VITE_SUPABASE_URL || env.NEXT_PUBLIC_SUPABASE_URL || env.SUPABASE_URL || DEFAULT_SUPABASE_URL
+  )
     .trim()
     .replace(/\/rest\/v1\/?$/, '')
     .replace(/\/+$/, '');
+}
+
+export function getServerConfig(env = {}) {
+  const url = resolveSupabaseUrl(env);
   const serviceKey = env.SUPABASE_SERVICE_ROLE_KEY || '';
   if (!serviceKey) {
     throw new HttpError(500, 'Server is not configured: SUPABASE_SERVICE_ROLE_KEY is missing');
@@ -118,6 +127,17 @@ function pick(obj, keys) {
  * - PATCH / POST update: administrators may edit anyone. An investor may edit
  *   only their own row, and only the fields the dashboard already writes.
  */
+const ADMIN_ONLY_POST_ACTIONS = new Set([
+  'get_platform_state',
+  'sync_platform_state',
+  'approve_deposit',
+  'approve_withdrawal',
+  'get_pending_queue',
+  'sync_pending_queue',
+  'reset_pending_queue',
+  'delete_pending_queue_item'
+]);
+
 export function authorizeAdminUsersRequest(method, body, caller) {
   const m = String(method || '').toUpperCase();
   const data = body && typeof body === 'object' ? body : {};
@@ -143,6 +163,9 @@ export function authorizeAdminUsersRequest(method, body, caller) {
   if (m === 'PATCH' || m === 'POST') {
     requireCaller(caller);
     if (caller.isAdmin) return data;
+    if (m === 'POST' && data.action && ADMIN_ONLY_POST_ACTIONS.has(String(data.action))) {
+      throw new HttpError(403, 'Administrator access required');
+    }
     if (!data.id || data.id !== caller.id) {
       throw new HttpError(403, 'You can only update your own account');
     }
@@ -477,6 +500,432 @@ export function viewFor(state, caller) {
 }
 
 // --------------------------------------------------------------------------
+// Unified pending_action_queue synchronization helpers
+// --------------------------------------------------------------------------
+
+export function normalizeQueueStatus(status) {
+  const s = lower(status);
+  if (s === 'completed' || s === 'approved' || s === 'settled') return 'Completed';
+  if (s === 'rejected' || s === 'declined') return 'Rejected';
+  return 'Pending';
+}
+
+export function formatPendingQueueRow(kind, r) {
+  const isWd = kind === 'withdrawal';
+  const normStatus = normalizeQueueStatus(r && r.status);
+  const usdAmount = Number((r && (r.usdAmount ?? r.amount)) || 0);
+  const rawUid = r && (r.userId || r.user_id);
+  const userId = rawUid && String(rawUid).length > 20 ? String(rawUid) : null;
+  const userName = (r && (r.userName || r.user_name)) || 'Valterra Investor';
+  const userEmail = (r && (r.userEmail || r.user_email || r.email)) || '';
+  const coin = (r && r.coin) || (isWd ? 'USDT' : 'BTC');
+  const coinAmount = (r && (r.coinAmount || r.coin_amount)) || String(usdAmount);
+  const network = (r && r.network) || (isWd ? 'TRC-20' : 'Bitcoin Network');
+  const fundingMethod = (r && r.fundingMethod) || (network === 'Account Balance' ? 'balance' : 'crypto');
+  const planName = isWd ? null : ((r && (r.planName || r.plan_name)) || 'Investment Plan');
+
+  return {
+    id: String(r.id),
+    item_type: isWd ? 'withdrawal' : 'deposit',
+    user_id: userId,
+    user_name: userName,
+    user_email: userEmail,
+    amount: usdAmount,
+    coin,
+    coin_amount: coinAmount,
+    network,
+    tx_hash: isWd ? null : ((r && (r.txHash || r.tx_hash)) || ''),
+    dest_address: isWd ? ((r && (r.destAddress || r.destination || r.dest_address)) || null) : null,
+    plan_name: planName,
+    status: normStatus,
+    settled_at: (normStatus === 'Completed' || normStatus === 'Rejected')
+      ? ((r && r.settled_at) || new Date().toISOString())
+      : null,
+    notes: JSON.stringify({
+      customId: String(r.id),
+      contractId: (r && r.contractId) || '',
+      userName,
+      userEmail,
+      coinAmountStr: coinAmount,
+      fundingMethod,
+      planName: planName || ''
+    })
+  };
+}
+
+function parseQueueRowToRecord(item) {
+  if (!item || !item.id) return null;
+  let customId = item.id;
+  let userName = item.user_name || 'Valterra Investor';
+  let userEmail = item.user_email || '';
+  let coinAmountStr = '';
+  let contractId = null;
+  let fundingMethod = item.network === 'Account Balance' ? 'balance' : 'crypto';
+  let planName = item.plan_name || null;
+
+  if (item.notes && typeof item.notes === 'string' && item.notes.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(item.notes);
+      if (parsed.customId) customId = parsed.customId;
+      if (parsed.contractId) contractId = parsed.contractId;
+      if (parsed.userName) userName = parsed.userName;
+      if (parsed.userEmail) userEmail = parsed.userEmail;
+      if (parsed.coinAmountStr) coinAmountStr = parsed.coinAmountStr;
+      if (parsed.fundingMethod) fundingMethod = parsed.fundingMethod;
+      if (!planName && parsed.planName) planName = parsed.planName;
+    } catch (e) {}
+  }
+
+  const isWd = item.item_type === 'withdrawal' || String(customId).startsWith('WD');
+  const status = normalizeQueueStatus(item.status);
+  const amount = Number(item.amount) || 0;
+
+  if (isWd) {
+    return {
+      kind: 'withdrawal',
+      record: {
+        id: customId,
+        userId: item.user_id || 'CLIENT',
+        userName,
+        userEmail,
+        coin: item.coin || 'USDT',
+        coinAmount: coinAmountStr || item.coin_amount || `$${amount.toLocaleString()} USD`,
+        usdAmount: amount,
+        network: item.network || 'TRC-20',
+        destAddress: item.dest_address || '',
+        destination: item.dest_address || '',
+        status,
+        createdAt: item.created_at || null
+      }
+    };
+  }
+
+  return {
+    kind: 'deposit',
+    record: {
+      id: customId,
+      contractId: contractId || null,
+      planName: planName || 'Investment Plan',
+      userId: item.user_id || 'CLIENT',
+      userName,
+      userEmail,
+      coin: item.coin || 'BTC',
+      coinAmount: coinAmountStr || item.coin_amount || `$${amount.toLocaleString()} (${item.coin || 'BTC'})`,
+      usdAmount: amount,
+      network: item.network || 'Bitcoin Network',
+      txHash: item.tx_hash || '',
+      fundingMethod,
+      status,
+      createdAt: item.created_at || null
+    }
+  };
+}
+
+export async function upsertPendingQueueRows(cfg, rows, fetchImpl = fetch) {
+  if (!cfg || !cfg.serviceKey || !Array.isArray(rows) || rows.length === 0) return;
+  try {
+    await fetchImpl(`${cfg.url}/rest/v1/pending_action_queue`, {
+      method: 'POST',
+      headers: serviceHeaders(cfg, { Prefer: 'resolution=merge-duplicates' }),
+      body: JSON.stringify(rows)
+    });
+  } catch (e) {}
+}
+
+export async function deletePendingQueueRow(cfg, id, fetchImpl = fetch) {
+  if (!cfg || !cfg.serviceKey || !id) return;
+  try {
+    await fetchImpl(
+      `${cfg.url}/rest/v1/pending_action_queue?id=eq.${encodeURIComponent(id)}`,
+      { method: 'DELETE', headers: serviceHeaders(cfg) }
+    );
+  } catch (e) {}
+}
+
+async function syncQueueTableFromOps(cfg, ops, results, fetchImpl) {
+  const upserts = [];
+  const deletes = [];
+  ops.forEach((op, idx) => {
+    if (!op || typeof op !== 'object') return;
+    const res = Array.isArray(results) ? results[idx] : null;
+    if (op.op === 'upsertDeposit' && res && res.id) {
+      upserts.push(formatPendingQueueRow('deposit', res));
+    } else if (op.op === 'upsertWithdrawal' && res && res.id) {
+      upserts.push(formatPendingQueueRow('withdrawal', res));
+    } else if (op.op === 'tombstone' && (op.category === 'deposit' || op.category === 'withdrawal') && op.id) {
+      deletes.push(op.id);
+    }
+  });
+  if (upserts.length > 0) await upsertPendingQueueRows(cfg, upserts, fetchImpl);
+  for (const id of deletes) {
+    await deletePendingQueueRow(cfg, id, fetchImpl);
+  }
+}
+
+function collectPendingInvestmentsFromState(state, existingDeposits, deletedDepSet) {
+  const out = [];
+  const userInvs = state && state.userInvestments && typeof state.userInvestments === 'object'
+    ? state.userInvestments
+    : {};
+  const ownersByInvId = new Map();
+  const pendingContracts = new Map();
+
+  Object.entries(userInvs).forEach(([ownerKey, list]) => {
+    if (!Array.isArray(list)) return;
+    list.forEach((inv) => {
+      if (!inv || !inv.id) return;
+      const info = ownersByInvId.get(inv.id) || { userId: '', userEmail: '' };
+      if (ownerKey.includes('@')) info.userEmail = ownerKey;
+      else if (ownerKey.length > 20) info.userId = ownerKey;
+      else if (!info.userId) info.userId = ownerKey;
+      ownersByInvId.set(inv.id, info);
+      if (!pendingContracts.has(inv.id)) pendingContracts.set(inv.id, inv);
+    });
+  });
+
+  const seenContractIds = new Set(existingDeposits.map((d) => d && d.contractId).filter(Boolean));
+  const seenDepIds = new Set(existingDeposits.map((d) => d && d.id).filter(Boolean));
+
+  pendingContracts.forEach((inv) => {
+    const st = lower(inv.status);
+    if (st !== 'pending approval' && st !== 'pending' && st !== 'pending verification') return;
+    if (seenContractIds.has(inv.id)) return;
+
+    const owner = ownersByInvId.get(inv.id) || { userId: '', userEmail: '' };
+    const amt = Number(inv.amount) || 0;
+    const matchedExisting = existingDeposits.some((d) =>
+      d &&
+      (
+        (owner.userId && lower(d.userId) === lower(owner.userId)) ||
+        (owner.userEmail && lower(d.userEmail) === lower(owner.userEmail))
+      ) &&
+      d.planName === inv.planName &&
+      Number(d.usdAmount) === amt
+    );
+    if (matchedExisting) {
+      seenContractIds.add(inv.id);
+      return;
+    }
+
+    const synthId = `DEP-PLAN-${String(inv.id).replace(/[^A-Za-z0-9]/g, '')}`;
+    if (seenDepIds.has(synthId) || deletedDepSet.has(synthId)) return;
+
+    const coin = inv.coin || 'BTC';
+    const synthDep = {
+      id: synthId,
+      contractId: inv.id,
+      planName: inv.planName || 'Investment Plan',
+      userId: owner.userId || '',
+      userName: owner.userEmail ? owner.userEmail.split('@')[0] : 'Valterra Investor',
+      userEmail: owner.userEmail || '',
+      coin,
+      coinAmount: `$${amt.toLocaleString()} (${coin})`,
+      usdAmount: amt,
+      network: inv.fundingMethod === 'balance' ? 'Account Balance' : coin,
+      txHash: inv.txHash || '',
+      status: 'Pending',
+      fundingMethod: inv.fundingMethod || 'crypto'
+    };
+    seenContractIds.add(inv.id);
+    seenDepIds.add(synthId);
+    out.push(formatPendingQueueRow('deposit', synthDep));
+  });
+
+  return out;
+}
+
+/**
+ * Return the unified pending action queue by merging pending_action_queue rows
+ * with PLATFORM_STATE (authoritative for processed status & tombstones) and
+ * any unqueued Pending Approval investment contracts.
+ */
+export async function getUnifiedPendingQueue(cfg, fetchImpl = fetch) {
+  let tableRows = [];
+  try {
+    const qRes = await fetchImpl(
+      `${cfg.url}/rest/v1/pending_action_queue?select=*&order=created_at.desc`,
+      { headers: serviceHeaders(cfg) }
+    );
+    if (qRes.ok) {
+      const parsed = await qRes.json().catch(() => []);
+      if (Array.isArray(parsed)) tableRows = parsed;
+    }
+  } catch (e) {}
+
+  let state = {};
+  try {
+    state = await readPlatformState(cfg, fetchImpl);
+  } catch (e) {}
+
+  const deletedDeps = new Set(Array.isArray(state.deletedDeposits) ? state.deletedDeposits : []);
+  const deletedWds = new Set(Array.isArray(state.deletedWithdrawals) ? state.deletedWithdrawals : []);
+  const stateDeps = getList(state, 'deposit').filter((d) => d && d.id && !deletedDeps.has(d.id));
+  const stateWds = getList(state, 'withdrawal').filter((w) => w && w.id && !deletedWds.has(w.id));
+
+  const byId = new Map();
+  tableRows.forEach((row) => {
+    if (!row || !row.id) return;
+    const isWd = row.item_type === 'withdrawal' || String(row.id).startsWith('WD');
+    if (isWd ? deletedWds.has(row.id) : deletedDeps.has(row.id)) return;
+    byId.set(row.id, row);
+  });
+
+  const missingFromTable = [];
+  const missingFromState = [];
+  const stateDepIds = new Set(stateDeps.map((d) => d.id));
+  const stateWdIds = new Set(stateWds.map((w) => w.id));
+
+  tableRows.forEach((row) => {
+    if (!row || !row.id) return;
+    const isWd = row.item_type === 'withdrawal' || String(row.id).startsWith('WD');
+    if (isWd ? deletedWds.has(row.id) : deletedDeps.has(row.id)) return;
+    if (isWd ? !stateWdIds.has(row.id) : !stateDepIds.has(row.id)) {
+      missingFromState.push(row);
+    }
+  });
+
+  const mergeStateList = (kind, list) => {
+    list.forEach((rec) => {
+      const row = formatPendingQueueRow(kind, rec);
+      const existing = byId.get(row.id);
+      if (!existing) {
+        byId.set(row.id, row);
+        missingFromTable.push(row);
+      } else {
+        const stateStatus = normalizeQueueStatus(rec.status);
+        const tableStatus = normalizeQueueStatus(existing.status);
+        if (tableStatus === 'Pending' && stateStatus !== 'Pending') {
+          const updated = Object.assign({}, existing, { status: stateStatus, settled_at: row.settled_at });
+          byId.set(row.id, updated);
+          missingFromTable.push(updated);
+        } else if (!existing.notes && row.notes) {
+          const updated = Object.assign({}, existing, { notes: row.notes });
+          byId.set(row.id, updated);
+          missingFromTable.push(updated);
+        }
+      }
+    });
+  };
+
+  mergeStateList('deposit', stateDeps);
+  mergeStateList('withdrawal', stateWds);
+
+  const synthRows = collectPendingInvestmentsFromState(state, stateDeps, deletedDeps);
+  synthRows.forEach((row) => {
+    if (!byId.has(row.id)) {
+      byId.set(row.id, row);
+      missingFromTable.push(row);
+      missingFromState.push(row);
+    }
+  });
+
+  if (missingFromState.length > 0) {
+    try {
+      await mutatePlatformState(cfg, (s) => {
+        missingFromState.forEach((row) => {
+          const parsed = parseQueueRowToRecord(row);
+          if (!parsed) return;
+          const tList = tombstoneList(s, parsed.kind);
+          if (tList.includes(parsed.record.id)) return;
+          upsertRecord(s, parsed.kind, parsed.record, { id: 'admin', email: '', isAdmin: true });
+        });
+      }, fetchImpl);
+    } catch (e) {}
+  }
+
+  if (missingFromTable.length > 0) {
+    await upsertPendingQueueRows(cfg, missingFromTable, fetchImpl);
+  }
+
+  return Array.from(byId.values());
+}
+
+/** Upsert queue items to both pending_action_queue and PLATFORM_STATE. */
+export async function syncUnifiedPendingQueue(cfg, items, caller, fetchImpl = fetch) {
+  if (!Array.isArray(items) || items.length === 0) return;
+  await upsertPendingQueueRows(cfg, items, fetchImpl);
+  try {
+    await mutatePlatformState(cfg, (s) => {
+      items.forEach((item) => {
+        const parsed = parseQueueRowToRecord(item);
+        if (!parsed) return;
+        const tList = tombstoneList(s, parsed.kind);
+        if (tList.includes(parsed.record.id)) return;
+        upsertRecord(s, parsed.kind, parsed.record, caller || { id: 'admin', email: '', isAdmin: true });
+      });
+    }, fetchImpl);
+  } catch (e) {}
+}
+
+const isPendingContract = (inv) => {
+  const st = lower(inv && inv.status);
+  return st === 'pending approval' || st === 'pending' || st === 'pending verification';
+};
+
+/** Remove all Pending items from both pending_action_queue and PLATFORM_STATE. */
+export async function resetUnifiedPendingQueue(cfg, fetchImpl = fetch) {
+  try {
+    await fetchImpl(
+      `${cfg.url}/rest/v1/pending_action_queue?status=eq.Pending`,
+      { method: 'DELETE', headers: serviceHeaders(cfg) }
+    );
+  } catch (e) {}
+  try {
+    await mutatePlatformState(cfg, (current) => {
+      const isNotPending = (r) => r && lower(r.status) !== 'pending';
+      if (Array.isArray(current.platformDeposits)) current.platformDeposits = current.platformDeposits.filter(isNotPending);
+      if (Array.isArray(current.pendingDeposits)) current.pendingDeposits = current.pendingDeposits.filter(isNotPending);
+      if (Array.isArray(current.platformWithdrawals)) current.platformWithdrawals = current.platformWithdrawals.filter(isNotPending);
+      if (Array.isArray(current.pendingWithdrawals)) current.pendingWithdrawals = current.pendingWithdrawals.filter(isNotPending);
+      if (current.userInvestments && typeof current.userInvestments === 'object') {
+        Object.keys(current.userInvestments).forEach((k) => {
+          if (Array.isArray(current.userInvestments[k])) {
+            current.userInvestments[k] = current.userInvestments[k].filter((inv) => inv && !isPendingContract(inv));
+          }
+        });
+      }
+    }, fetchImpl);
+  } catch (e) {}
+}
+
+/** Delete and tombstone a queue item across both pending_action_queue and PLATFORM_STATE. */
+export async function deleteUnifiedQueueItem(cfg, targetId, caller, fetchImpl = fetch) {
+  if (!targetId) return;
+  await deletePendingQueueRow(cfg, targetId, fetchImpl);
+  try {
+    await mutatePlatformState(cfg, (current) => {
+      const adminCaller = caller || { id: 'admin', email: '', isAdmin: true };
+      const inWd = getList(current, 'withdrawal').some((w) => w && w.id === targetId);
+      const targetDep = getList(current, 'deposit').find((d) => d && d.id === targetId) || null;
+      const inDep = Boolean(targetDep);
+      if (inWd || String(targetId).startsWith('WD')) {
+        applyOperation(current, { op: 'tombstone', category: 'withdrawal', id: targetId }, adminCaller);
+      }
+      if (inDep || !String(targetId).startsWith('WD')) {
+        applyOperation(current, { op: 'tombstone', category: 'deposit', id: targetId }, adminCaller);
+      }
+      if (targetDep && targetDep.contractId) {
+        const synthId = `DEP-PLAN-${String(targetDep.contractId).replace(/[^A-Za-z0-9]/g, '')}`;
+        applyOperation(current, { op: 'tombstone', category: 'deposit', id: synthId }, adminCaller);
+      }
+      if (current.userInvestments && typeof current.userInvestments === 'object') {
+        const matchSuffix = String(targetId).startsWith('DEP-PLAN-') ? String(targetId).slice('DEP-PLAN-'.length) : '';
+        Object.keys(current.userInvestments).forEach((k) => {
+          if (Array.isArray(current.userInvestments[k])) {
+            current.userInvestments[k] = current.userInvestments[k].filter((inv) => {
+              if (!inv || !isPendingContract(inv)) return true;
+              if (targetDep && targetDep.contractId && inv.id === targetDep.contractId) return false;
+              if (matchSuffix && String(inv.id || '').replace(/[^A-Za-z0-9]/g, '') === matchSuffix) return false;
+              return true;
+            });
+          }
+        });
+      }
+    }, fetchImpl);
+  } catch (e) {}
+}
+
+// --------------------------------------------------------------------------
 // /api/platform-state request handler (host independent)
 // --------------------------------------------------------------------------
 
@@ -502,6 +951,7 @@ export async function handlePlatformState({ method, authorization, body, env, fe
       (s) => ops.map((op) => applyOperation(s, op, caller)),
       fetchImpl
     );
+    await syncQueueTableFromOps(cfg, ops, result, fetchImpl);
     return {
       status: 200,
       body: Object.assign({ success: true, results: result }, viewFor(state, caller))
