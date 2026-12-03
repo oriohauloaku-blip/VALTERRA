@@ -362,4 +362,34 @@ test('Sign In: HTML modal wiring, reCAPTCHA timeout/error resilience, Unicode pa
   vm4.instPass.value = 'ValidPass2026!';
   const hangLoginOk = await vm4.ctx.handleInstitutionalLogin(vm4.instForm);
   assert.equal(hangLoginOk, true, 'Real-world stuck grecaptcha.ready must time out and allow Sign In to complete');
+
+  // 5. Sign-in bar & modal polish: Forgot Password uses Supabase reset instead of browser alert(), modal registerForm handles submit, and ticker/sticky CSS fixes exist
+  assert.equal(indexHtml.includes('handleForgotPassword'), true, 'Sign-in card must call handleForgotPassword instead of alert()');
+  assert.equal(indexHtml.includes('handleModalRegisterSubmit'), true, '#registerForm must handle submit without full-page reload');
+
+  const stylesCss = fs.readFileSync(path.resolve('public/css/styles.css'), 'utf8');
+  const luxCss = fs.readFileSync(path.resolve('public/css/dashboard-luxury.css'), 'utf8');
+  assert.equal(/html,\s*body\s*\{[^}]*overflow-x:\s*clip/s.test(stylesCss), true, 'html/body must use overflow-x: clip so sticky header bars remain sticky');
+  assert.equal(luxCss.includes('.ticker-banner'), true, 'dashboard-luxury.css must hide .ticker-banner on signin/portal views');
+  assert.equal(luxCss.includes('.inst-input-wrap:has(.inst-input-toggle) .inst-input'), true, 'Password inputs with eye toggles must reserve right padding');
+
+  const resetCalls = [];
+  vm4.ctx.getSupabaseClient = () => ({
+    auth: {
+      resetPasswordForEmail: async (email, opts) => {
+        resetCalls.push({ email, opts });
+        return { error: null };
+      }
+    }
+  });
+  vm4.instEmail.value = '';
+  const noEmailReset = await vm4.ctx.handleForgotPassword(vm4.instForm);
+  assert.equal(noEmailReset, false);
+  assert.equal(vm4.instEmail.focused, true);
+
+  vm4.instEmail.value = 'investor@valterra.test';
+  const okReset = await vm4.ctx.handleForgotPassword(vm4.instForm);
+  assert.equal(okReset, true);
+  assert.equal(resetCalls.length, 1);
+  assert.equal(resetCalls[0].email, 'investor@valterra.test');
 });

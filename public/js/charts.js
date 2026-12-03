@@ -29,9 +29,11 @@ class ValterraCharts {
     ['signinCanvas', 'signupCanvas'].forEach(canvasId => {
       const canvas = document.getElementById(canvasId);
       if (!canvas) return;
-      const ctx = canvas.getContext('2d');
-      let w = canvas.width = canvas.parentElement.offsetWidth || 600;
-      let h = canvas.height = canvas.parentElement.offsetHeight || 800;
+      const ctx = canvas.getContext && canvas.getContext('2d');
+      if (!ctx) return;
+      const parent = canvas.parentElement;
+      let w = canvas.width = (parent && parent.offsetWidth) || 600;
+      let h = canvas.height = (parent && parent.offsetHeight) || 800;
 
       const points = [];
       for (let i = 0; i < 40; i++) {

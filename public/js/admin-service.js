@@ -2010,17 +2010,33 @@
         window.syncClientDepositView();
       }
       const modalBackdrop = document.getElementById('investOpportunityModal');
-      if (modalBackdrop && modalBackdrop.classList.contains('active') && window.updateModalCryptoRail) {
+      if (modalBackdrop && (modalBackdrop.classList.contains('open') || modalBackdrop.classList.contains('active')) && window.updateModalCryptoRail) {
         const coinSel = document.getElementById('modalCryptoCoinSelect');
         window.updateModalCryptoRail(coinSel ? coinSel.value : 'BTC');
       }
     }
   };
 
-  window.syncClientDepositFromSupabase = function() {
+  let walletSyncInFlight = null;
+  let lastWalletSyncAt = 0;
+
+  window.syncClientDepositFromSupabase = function(force = false) {
     if (!window.isSupabaseConfigured || !window.isSupabaseConfigured()) return Promise.resolve();
     const sb = window.getSupabaseClient ? window.getSupabaseClient() : null;
-    return sb ? syncSystemWalletsFromSupabase(sb) : Promise.resolve();
+    if (!sb) return Promise.resolve();
+    if (walletSyncInFlight) return walletSyncInFlight;
+    if (!force && lastWalletSyncAt > 0 && Date.now() - lastWalletSyncAt < 5000) {
+      return Promise.resolve();
+    }
+    walletSyncInFlight = syncSystemWalletsFromSupabase(sb)
+      .then((res) => {
+        lastWalletSyncAt = Date.now();
+        return res;
+      })
+      .finally(() => {
+        walletSyncInFlight = null;
+      });
+    return walletSyncInFlight;
   };
 
   let warnedServerKeyMismatch = false;

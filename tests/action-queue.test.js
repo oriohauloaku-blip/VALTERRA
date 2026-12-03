@@ -447,14 +447,22 @@ test('Submit Deposit & Start My Plan: executeCryptoInvestment handles guests, va
 
   const makeHarness = (overrides = {}) => {
     const sess = new Map();
+    const scrolledIds = [];
+    const mkInput = (id, value) => ({
+      value,
+      focus() {},
+      scrollIntoView() { scrolledIds.push(id); },
+      style: {}
+    });
     const elements = new Map([
-      ['modalInvestAmountInput', { value: '2000', focus() {}, style: {} }],
+      ['modalInvestAmountInput', mkInput('modalInvestAmountInput', '2000')],
       ['modalCryptoCoinSelect', { value: 'USDT' }],
       ['modalCryptoTxHash', { value: '0xtesttx123' }],
+      ['modalCryptoFeedback', { style: { display: 'none' }, innerHTML: '', textContent: '' }],
       ['modalSubmitCryptoBtn', { disabled: false, innerHTML: 'Submit Deposit & Start My Plan' }],
-      ['modalCryptoGuestName', { value: 'Ada Lovelace', focus() {}, style: {} }],
-      ['modalCryptoGuestEmail', { value: 'ada@valterra.test', focus() {}, style: {} }],
-      ['modalCryptoGuestPassword', { value: 'StrongPass123!', focus() {}, style: {} }],
+      ['modalCryptoGuestName', mkInput('modalCryptoGuestName', 'Ada Lovelace')],
+      ['modalCryptoGuestEmail', mkInput('modalCryptoGuestEmail', 'ada@valterra.test')],
+      ['modalCryptoGuestPassword', mkInput('modalCryptoGuestPassword', 'StrongPass123!')],
       ['modalCryptoGuestSection', { style: {} }]
     ]);
     const toasts = [];
@@ -524,6 +532,7 @@ test('Submit Deposit & Start My Plan: executeCryptoInvestment handles guests, va
       fetchCalls,
       recordedDeposits,
       activatedPlans,
+      scrolledIds,
       getClosed: () => closed,
       getWaitedForSync: () => waitedForSync
     };
@@ -571,8 +580,10 @@ test('Submit Deposit & Start My Plan: executeCryptoInvestment handles guests, va
   assert.equal(logged.getWaitedForSync(), true);
   assert.equal(logged.elements.get('modalSubmitCryptoBtn').disabled, false);
 
-  // 5. Existing account entering matching email + password signs in & activates plan deposit
+  // 5. Existing account entering matching email + password signs in & updates header + activates plan deposit
+  let headerUpdated = false;
   const existingUser = makeHarness({
+    updateHeaderAuthUI: () => { headerUpdated = true; },
     sbSignUp: async () => ({ success: false, error: 'An account with this email address already exists.' }),
     sbSignIn: async (email) => ({
       success: true,
@@ -584,4 +595,57 @@ test('Submit Deposit & Start My Plan: executeCryptoInvestment handles guests, va
   assert.equal(existingUser.activatedPlans.length, 1);
   assert.equal(existingUser.sess.get('valterra_session_active'), 'true');
   assert.equal(existingUser.getWaitedForSync(), true);
+  assert.equal(headerUpdated, true);
+
+  // 6. Unexpected network/auth error catches cleanly, toasts error, and restores #modalSubmitCryptoBtn
+  const crashingSubmit = makeHarness({
+    sbSignUp: async () => { throw new Error('Network offline'); }
+  });
+  await crashingSubmit.ctx.window.executeCryptoInvestment();
+  assert.equal(crashingSubmit.elements.get('modalSubmitCryptoBtn').disabled, false);
+  assert.equal(crashingSubmit.elements.get('modalSubmitCryptoBtn').innerHTML, 'Submit Deposit & Start My Plan');
+  assert.equal(crashingSubmit.toasts.some((t) => t.type === 'error' && /Unable to submit deposit/i.test(t.msg)), true);
+
+  // 7. Validation marks invalid field in #EF4444, surfaces #modalCryptoFeedback + scrolls field into view, and modal lock resets cleanly
+  const badGuest = makeHarness();
+  badGuest.elements.get('modalCryptoGuestName').value = 'A';
+  await badGuest.ctx.window.executeCryptoInvestment();
+  assert.equal(badGuest.elements.get('modalCryptoGuestName').style.borderColor, '#EF4444');
+  assert.equal(badGuest.elements.get('modalCryptoFeedback').style.display, 'flex');
+  assert.match(badGuest.elements.get('modalCryptoFeedback').innerHTML, /full legal name/i);
+  assert.equal(badGuest.scrolledIds.includes('modalCryptoGuestName'), true);
+
+  // 8. Comma-formatted amount parses cleanly and wrong password on existing account keeps modal open with inline error
+  const wrongPwExisting = makeHarness({
+    sbSignUp: async () => ({ success: false, error: 'An account with this email address already exists.' }),
+    sbSignIn: async () => ({ success: false, error: 'Invalid login credentials' })
+  });
+  wrongPwExisting.elements.get('modalInvestAmountInput').value = '2,500';
+  await wrongPwExisting.ctx.window.executeCryptoInvestment();
+  assert.equal(wrongPwExisting.getClosed(), false);
+  assert.equal(wrongPwExisting.elements.get('modalCryptoFeedback').style.display, 'flex');
+  assert.match(wrongPwExisting.elements.get('modalCryptoFeedback').innerHTML, /password entered did not match/i);
+  assert.equal(wrongPwExisting.elements.get('modalCryptoGuestPassword').style.borderColor, '#EF4444');
+  assert.equal(wrongPwExisting.elements.get('modalSubmitCryptoBtn').disabled, false);
+
+  // 9. __resetCryptoSubmitLock releases an in-flight lock when modal is reopened
+  const stuckHarness = makeHarness();
+  assert.equal(typeof stuckHarness.ctx.window.__resetCryptoSubmitLock, 'function');
+  stuckHarness.ctx.window.__resetCryptoSubmitLock();
+
+  const shellSrc = fs.readFileSync(path.resolve('lib/valterra-shell.js'), 'utf8');
+  const stylesSrc = fs.readFileSync(path.resolve('public/css/styles.css'), 'utf8');
+  const adminSrc = fs.readFileSync(path.resolve('public/js/admin-service.js'), 'utf8');
+  const emailSecSrc = fs.readFileSync(path.resolve('public/js/email-security.js'), 'utf8');
+  const chartsSrc = fs.readFileSync(path.resolve('public/js/charts.js'), 'utf8');
+  assert.equal(shellSrc.includes('inst-modal-crypto-rail'), true);
+  assert.equal(shellSrc.includes('modalCryptoNetworkBadge'), true);
+  assert.equal(shellSrc.includes('modalCopyCryptoBtn'), true);
+  assert.equal(shellSrc.includes('id=\\"modalCryptoFeedback\\"'), true);
+  assert.equal(stylesSrc.includes('.btn:disabled'), true);
+  assert.equal(stylesSrc.includes('z-index: 10050;'), true);
+  assert.equal(mainSrc.includes('z-index: 10100;'), true);
+  assert.equal(emailSecSrc.includes('AbortController'), true);
+  assert.equal(chartsSrc.includes('parent && parent.offsetWidth'), true);
+  assert.equal(/classList\.contains\('open'\)\s*\|\|\s*modalBackdrop\.classList\.contains\('active'\)/.test(adminSrc), true);
 });

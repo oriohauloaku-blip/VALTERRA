@@ -28,21 +28,27 @@
 
 /* Hide public website navbar, top ticker, and footer in Dashboard, Sign In, Sign Up, and Admin */
 body:has(#view-dashboard.active) .main-header,
+body:has(#view-dashboard.active) .ticker-banner,
 body:has(#view-dashboard.active) .market-ticker-banner,
 body:has(#view-dashboard.active) .luxury-footer,
 body:has(#view-admin.active) .main-header,
+body:has(#view-admin.active) .ticker-banner,
 body:has(#view-admin.active) .market-ticker-banner,
 body:has(#view-admin.active) .luxury-footer,
 body:has(#view-signin.active) .main-header,
+body:has(#view-signin.active) .ticker-banner,
 body:has(#view-signin.active) .market-ticker-banner,
 body:has(#view-signin.active) .luxury-footer,
 body:has(#view-signup.active) .main-header,
+body:has(#view-signup.active) .ticker-banner,
 body:has(#view-signup.active) .market-ticker-banner,
 body:has(#view-signup.active) .luxury-footer,
 body:has(#view-verify-email.active) .main-header,
+body:has(#view-verify-email.active) .ticker-banner,
 body:has(#view-verify-email.active) .market-ticker-banner,
 body:has(#view-verify-email.active) .luxury-footer,
 body.portal-active .main-header,
+body.portal-active .ticker-banner,
 body.portal-active .market-ticker-banner,
 body.portal-active .luxury-footer {
   display: none !important;
@@ -59,7 +65,7 @@ body.portal-active .luxury-footer {
   background: var(--inst-navy-deep);
   color: #10261E;
   position: relative;
-  overflow: hidden;
+  overflow-x: hidden;
 }
 
 .inst-auth-visual-side {
@@ -98,9 +104,9 @@ body.portal-active .luxury-footer {
 .inst-auth-form-side {
   display: flex;
   flex-direction: column;
-  justify-content: center;
+  justify-content: flex-start;
   align-items: center;
-  padding: 3rem 2.5rem;
+  padding: 2.5rem 2.25rem;
   background: #FFFFFF;
   border-left: 1px solid var(--inst-border);
   overflow-y: auto;
@@ -109,6 +115,7 @@ body.portal-active .luxury-footer {
 .inst-auth-card {
   width: 100%;
   max-width: 460px;
+  margin: auto 0;
   background: #FFFFFF;
   border: 1px solid var(--inst-border);
   border-radius: var(--inst-radius-lg);
@@ -208,6 +215,10 @@ body.portal-active .luxury-footer {
   font-size: 0.95rem;
   font-family: inherit;
   transition: all 0.25s ease;
+}
+
+.inst-input-wrap:has(.inst-input-toggle) .inst-input {
+  padding-right: 2.8rem;
 }
 
 .inst-input:focus {
@@ -1186,6 +1197,15 @@ body.portal-active .luxury-footer {
     display: none;
   }
 
+  .inst-auth-form-side {
+    border-left: none;
+    padding: 1.5rem 1rem;
+  }
+
+  .inst-auth-card {
+    padding: 1.75rem 1.25rem;
+  }
+
   .inst-dashboard-wrap {
     grid-template-columns: 1fr;
   }
@@ -1350,6 +1370,24 @@ body.portal-active .luxury-footer {
   background: #0C4533;
   border-color: #0C4533;
   color: #FFFFFF;
+}
+
+.inst-modal-crypto-rail {
+  display: flex;
+  gap: 1rem;
+  align-items: center;
+  background: #F6FAF8;
+  border: 1px solid #DFECE5;
+  border-radius: 12px;
+  padding: 1rem;
+  margin-bottom: 0.85rem;
+}
+
+@media (max-width: 520px) {
+  .inst-modal-crypto-rail {
+    flex-direction: column;
+    align-items: flex-start;
+  }
 }
 
 .balance-card-summary {
@@ -1670,10 +1708,19 @@ body.portal-active .luxury-footer {
   }
 
   .inst-modal-dialog-luxury {
-    padding: 1.4rem 1rem !important;
+    padding: 1.4rem 1rem 2rem !important;
     border-radius: 16px !important;
     max-width: 95vw !important;
     margin: 1rem auto !important;
+    max-height: 90vh !important;
+    max-height: 90dvh !important;
+  }
+
+  #modalSubmitCryptoBtn {
+    cursor: pointer;
+    touch-action: manipulation;
+    position: relative;
+    z-index: 2;
   }
 
   .inst-balance-investment-bar>div:last-child,

@@ -1,4 +1,5 @@
 import { getPublicEnv } from '../lib/env.js';
+import { CLIENT_SCRIPTS } from '../lib/client-scripts.js';
 
 export const dynamic = 'force-dynamic';
 
@@ -47,15 +48,26 @@ export default function RootLayout({ children }) {
   return (
     <html lang="en">
       <head>
+        <link rel="preconnect" href="https://fonts.googleapis.com" />
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="anonymous" />
+        <link rel="preconnect" href="https://cdnjs.cloudflare.com" crossOrigin="anonymous" />
+        <link rel="preconnect" href={pub.supabaseUrl} crossOrigin="anonymous" />
+        <link
+          rel="stylesheet"
+          href="https://fonts.googleapis.com/css2?family=Cinzel:wght@400;600;700;800&family=Inter:wght@300;400;500;600;700&family=Playfair+Display:ital,wght@0,400;0,600;0,700;0,900;1,400;1,600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap"
+        />
         <link
           rel="stylesheet"
           href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css"
         />
-        <link rel="stylesheet" href="/css/tokens.css?v=20261202-1" />
-        <link rel="stylesheet" href="/css/styles.css?v=20261202-1" />
-        <link rel="stylesheet" href="/css/dashboard.css?v=20261202-1" />
-        <link rel="stylesheet" href="/css/dashboard-luxury.css?v=20261202-1" />
-        <link rel="stylesheet" href="/css/admin-console.css?v=20261202-1" />
+        <link rel="stylesheet" href="/css/tokens.css?v=20261202-3" />
+        <link rel="stylesheet" href="/css/styles.css?v=20261202-3" />
+        <link rel="stylesheet" href="/css/dashboard.css?v=20261202-3" />
+        <link rel="stylesheet" href="/css/dashboard-luxury.css?v=20261202-3" />
+        <link rel="stylesheet" href="/css/admin-console.css?v=20261202-3" />
+        {CLIENT_SCRIPTS.map((src) => (
+          <link key={src} rel="preload" as="script" href={src} />
+        ))}
         <script dangerouslySetInnerHTML={{ __html: bootstrapHeadScript }} />
         <script
           src={`https://www.google.com/recaptcha/api.js?render=${encodeURIComponent(pub.recaptchaSiteKey)}`}

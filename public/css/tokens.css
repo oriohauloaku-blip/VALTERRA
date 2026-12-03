@@ -1,5 +1,4 @@
-/* Valterra Capital - Luxury White & Forest/Lime Design System Tokens */
-@import url('https://fonts.googleapis.com/css2?family=Cinzel:wght@400;600;700;800&family=Inter:wght@300;400;500;600;700&family=Playfair+Display:ital,wght@0,400;0,600;0,700;0,900;1,400;1,600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap');
+/* Valterra Capital - Luxury White & Forest/Lime Design System Tokens (Google Fonts preconnected in app/layout.js) */
 
 :root {
   /* Brand Core Palette (Derived from the Official Valterra Logo) */

@@ -98,13 +98,23 @@
         return { valid: true, email: cleanEmail };
       }
 
+      const fetchWithTimeout = async (url, options = {}, timeoutMs = 4500) => {
+        const controller = typeof AbortController === 'function' ? new AbortController() : null;
+        const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+        try {
+          return await fetch(url, controller ? { ...options, signal: controller.signal } : options);
+        } finally {
+          if (timer) clearTimeout(timer);
+        }
+      };
+
       // 2. Try serverless backend verification endpoint
       try {
-        const res = await fetch('/api/verify-email', {
+        const res = await fetchWithTimeout('/api/verify-email', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ email: cleanEmail })
-        });
+        }, 4500);
 
         if (res.ok) {
           const data = await res.json();
@@ -120,9 +130,9 @@
       // 3. Fallback: Direct DNS-over-HTTPS to verify live MX servers exist
       try {
         const dohUrl = `https://cloudflare-dns.com/dns-query?name=${encodeURIComponent(domain)}&type=MX`;
-        const dohRes = await fetch(dohUrl, {
+        const dohRes = await fetchWithTimeout(dohUrl, {
           headers: { 'accept': 'application/dns-json' }
-        });
+        }, 4500);
 
         if (dohRes.ok) {
           const dohData = await dohRes.json();

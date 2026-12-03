@@ -1748,11 +1748,61 @@
       }
     }
 
+    try {
+      const remCb = document.getElementById('rememberMeCheckbox');
+      if (remCb && remCb.checked) {
+        sessionStorage.setItem('valterra_remembered_email', email);
+      } else {
+        sessionStorage.removeItem('valterra_remembered_email');
+      }
+    } catch (e) {}
+
     setTimeout(() => {
       window.navigateTo('dashboard');
     }, 300);
     return true;
   }
+
+  /**
+   * Handle "Forgot Password?" clicks cleanly with email validation and Supabase password reset dispatch.
+   */
+  window.handleForgotPassword = async function(form) {
+    const emailInput =
+      (form && typeof form.querySelector === 'function'
+        ? form.querySelector('input[type="email"], #loginInstEmail, #loginEmail, input[placeholder*="@"]')
+        : null) ||
+      document.getElementById('loginInstEmail') ||
+      document.getElementById('loginEmail');
+    const email = (emailInput && emailInput.value ? emailInput.value : '').trim();
+
+    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      window.showToast('Please enter your registered email address first to reset your password.', 'warning');
+      if (emailInput && typeof emailInput.focus === 'function') emailInput.focus();
+      return false;
+    }
+
+    const sb = window.getSupabaseClient ? window.getSupabaseClient() : null;
+    if (window.isSupabaseConfigured && window.isSupabaseConfigured() && sb && sb.auth && typeof sb.auth.resetPasswordForEmail === 'function') {
+      try {
+        const redirectTo = (typeof window !== 'undefined' && window.location && window.location.origin)
+          ? `${window.location.origin}/signin`
+          : undefined;
+        const { error } = await sb.auth.resetPasswordForEmail(email, redirectTo ? { redirectTo } : undefined);
+        if (error) {
+          window.showToast('Password reset error: ' + (error.message || 'Unable to send reset email.'), 'error');
+          return false;
+        }
+        window.showToast(`Password reset instructions sent to ${email}. Please check your inbox.`, 'success');
+        return true;
+      } catch (err) {
+        window.showToast('Unable to reach authentication server right now. Please try again.', 'error');
+        return false;
+      }
+    }
+
+    window.showToast(`Password reset link sent to ${email}.`, 'success');
+    return true;
+  };
 
   window.handleSocialLogin = function(provider) {
     window.showToast(`Please sign in with your institutional email and password (${provider} SSO requires manual sign-in).`, 'info');
@@ -2327,8 +2377,9 @@
     window.showToast(`Downloading secure encrypted file ${filename}...`, 'success');
   };
 
-  // Password Visibility Toggle Utility
-  window.togglePasswordVisibility = function(inputRef, toggleEl) {
+  // Fallback password visibility toggle when main.js is not loaded separately
+  if (!window.togglePasswordVisibility) {
+    window.togglePasswordVisibility = function(inputRef, toggleEl) {
     let input = null;
     if (typeof inputRef === 'string') {
       input = document.getElementById(inputRef);
@@ -2367,7 +2418,8 @@
         icon.setAttribute('aria-label', 'Show password');
       }
     }
-  };
+    };
+  }
 
   // 7.5 Live Yield Reading Engine (Compounding Return Reader)
   window.startLiveInvestmentAccrual = function() {

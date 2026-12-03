@@ -296,10 +296,10 @@ class ValterraApp {
       }
 
       const mainHeader = document.querySelector('.main-header');
-      const tickerBanner = document.querySelector('.market-ticker-banner');
+      const tickerBanners = document.querySelectorAll('.ticker-banner, .market-ticker-banner');
       const luxuryFooter = document.querySelector('.luxury-footer');
       if (mainHeader) mainHeader.style.display = isPortal ? 'none' : '';
-      if (tickerBanner) tickerBanner.style.display = isPortal ? 'none' : '';
+      tickerBanners.forEach((el) => { el.style.display = isPortal ? 'none' : ''; });
       if (luxuryFooter) luxuryFooter.style.display = isPortal ? 'none' : '';
 
       if (isAdminRoute) {
@@ -412,6 +412,15 @@ class ValterraApp {
               btn.innerHTML = btn.dataset.originalHtml;
             }
           });
+          const notice = document.getElementById('signinVerificationNotice');
+          if (notice) notice.style.display = 'none';
+          try {
+            const remembered = sessionStorage.getItem('valterra_remembered_email');
+            const instEmailEl = document.getElementById('loginInstEmail');
+            if (remembered && instEmailEl && !instEmailEl.value) {
+              instEmailEl.value = remembered;
+            }
+          } catch (e) {}
         }
         if (window.valterraCharts) {
           setTimeout(() => {
@@ -494,12 +503,25 @@ class ValterraApp {
       }
     });
 
-    // Keyboard ESC shortcut to close modals
+    // Keyboard shortcuts: ESC closes modals, Enter/Space toggles password visibility on accessible icons
     document.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') {
         if (window.closeAllModals) window.closeAllModals();
+        return;
+      }
+      if ((e.key === 'Enter' || e.key === ' ') && e.target && typeof e.target.getAttribute === 'function') {
+        const isToggle = e.target.classList?.contains('inst-input-toggle') ||
+          String(e.target.getAttribute('onclick') || '').includes('togglePasswordVisibility');
+        if (isToggle) {
+          e.preventDefault();
+          e.target.click();
+        }
       }
     });
+
+    if (window.updateHeaderAuthUI) {
+      window.updateHeaderAuthUI();
+    }
 
     // Comprehensive URL Router (Supports browser back/forward, #dashboard, /dashboard, and ref params)
     const handleRoute = () => {
@@ -612,7 +634,7 @@ class ValterraApp {
         }
       }
     });
-    setTimeout(handleRoute, 50);
+    handleRoute();
   }
 
   // 3. Number Counter Animations
@@ -667,7 +689,25 @@ class ValterraApp {
         modal.classList.remove('open', 'active');
       });
       document.body.style.overflow = '';
+      if (typeof window.__resetCryptoSubmitLock === 'function') {
+        window.__resetCryptoSubmitLock();
+      }
     };
+
+    ['modalInvestAmountInput', 'modalCryptoGuestName', 'modalCryptoGuestEmail', 'modalCryptoGuestPassword', 'modalCryptoTxHash'].forEach(fieldId => {
+      const fieldEl = document.getElementById(fieldId);
+      if (!fieldEl) return;
+      fieldEl.addEventListener('input', () => {
+        if (fieldEl.style) {
+          fieldEl.style.borderColor = fieldId === 'modalInvestAmountInput' ? '#C4DCD1' : '#DFECE5';
+        }
+        const fbEl = document.getElementById('modalCryptoFeedback');
+        if (fbEl) {
+          fbEl.style.display = 'none';
+          fbEl.textContent = '';
+        }
+      });
+    });
 
     document.querySelectorAll('.modal-close-btn, .modal-backdrop').forEach(btn => {
       btn.addEventListener('click', (e) => {
@@ -695,6 +735,26 @@ class ValterraApp {
         if (regForm) regForm.style.display = 'block';
         if (loginForm) loginForm.style.display = 'none';
       }
+    };
+
+    window.handleModalRegisterSubmit = (form) => {
+      const nameVal = (document.getElementById('regName')?.value || '').trim();
+      const emailVal = (document.getElementById('regEmail')?.value || '').trim();
+      const selectEl = form && typeof form.querySelector === 'function' ? form.querySelector('select') : null;
+      const planVal = selectEl && selectEl.value && !selectEl.value.startsWith('Standard Account') ? selectEl.value : '';
+
+      const kycName = document.getElementById('kycFullName');
+      const kycEmail = document.getElementById('kycEmail');
+      const kycPlan = document.getElementById('kycSelectedPlan');
+      if (kycName && nameVal) kycName.value = nameVal;
+      if (kycEmail && emailVal) kycEmail.value = emailVal;
+      if (kycPlan && planVal) kycPlan.value = planVal;
+      if (planVal) {
+        try { sessionStorage.setItem('valterra_selected_plan', planVal); } catch (e) {}
+      }
+
+      if (window.closeAllModals) window.closeAllModals();
+      window.navigateTo('signup');
     };
 
     window.openCertificateModal = () => {
@@ -1619,7 +1679,7 @@ window.showToast = (message, type = 'info') => {
       position: fixed;
       top: 2rem;
       right: 2rem;
-      z-index: 9999;
+      z-index: 10100;
       display: flex;
       flex-direction: column;
       gap: 0.8rem;
@@ -1979,6 +2039,7 @@ window.openInvestModal = (fundName, initialAmount) => {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'inst-chip-btn' + (chipVal === startingAmt ? ' active' : '');
+      btn.dataset.chipVal = String(chipVal);
       btn.innerText = `$${chipVal.toLocaleString()}`;
       btn.onclick = () => window.selectModalQuickChip(chipVal);
       chipsContainer.appendChild(btn);
@@ -2008,17 +2069,42 @@ window.openInvestModal = (fundName, initialAmount) => {
     if (guestCryptoSection) guestCryptoSection.style.display = 'block';
   }
 
-  // Reset inputs & refresh live custody wallets from Supabase
+  // Reset inputs, validation styles, & refresh live custody wallets from Supabase
+  if (typeof window.__resetCryptoSubmitLock === 'function') {
+    window.__resetCryptoSubmitLock();
+  }
   const txHashEl = document.getElementById('modalCryptoTxHash');
   if (txHashEl) txHashEl.value = '';
+  ['modalInvestAmountInput', 'modalCryptoGuestName', 'modalCryptoGuestEmail', 'modalCryptoGuestPassword'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el && el.style) el.style.borderColor = id === 'modalInvestAmountInput' ? '#C4DCD1' : '#DFECE5';
+  });
+  const cryptoFeedbackEl = document.getElementById('modalCryptoFeedback');
+  if (cryptoFeedbackEl) {
+    cryptoFeedbackEl.style.display = 'none';
+    cryptoFeedbackEl.textContent = '';
+  }
   const guestPassEl = document.getElementById('modalCryptoGuestPassword');
   if (guestPassEl) guestPassEl.value = '';
-  if (window.syncClientDepositFromSupabase) {
-    window.syncClientDepositFromSupabase().catch(() => {});
+  const submitCryptoBtn = document.getElementById('modalSubmitCryptoBtn');
+  if (submitCryptoBtn) {
+    submitCryptoBtn.disabled = false;
+    submitCryptoBtn.innerHTML = '<i class="fas fa-paper-plane"></i> Submit Deposit &amp; Start My Plan';
   }
 
-  // Reset tab to balance
-  window.switchInvestFundingTab('balance');
+  // Open on Balance only when logged in with sufficient liquid funds; otherwise default straight to Send Crypto
+  const canPayWithBalance = Boolean(isLoggedIn && user && Number(user.liquidUSD || 0) >= Number(startingAmt));
+  window.switchInvestFundingTab(canPayWithBalance ? 'balance' : 'crypto');
+
+  if (window.syncClientDepositFromSupabase) {
+    window.syncClientDepositFromSupabase(true).then(() => {
+      const backdrop = document.getElementById('investOpportunityModal');
+      if (backdrop && (backdrop.classList.contains('open') || backdrop.classList.contains('active'))) {
+        const coinSel = document.getElementById('modalCryptoCoinSelect');
+        window.updateModalCryptoRail(coinSel ? coinSel.value : 'BTC');
+      }
+    }).catch(() => {});
+  }
 
   // Trigger live calculation
   window.updateModalInvestCalculation();
@@ -2033,7 +2119,7 @@ window.selectModalQuickChip = (amt) => {
   if (input) {
     input.value = amt;
     document.querySelectorAll('#modalQuickAmountChips .inst-chip-btn').forEach(btn => {
-      btn.classList.toggle('active', btn.innerText === `$${amt.toLocaleString()}`);
+      btn.classList.toggle('active', Number(btn.dataset.chipVal) === Number(amt) || btn.innerText === `$${amt.toLocaleString()}`);
     });
     window.updateModalInvestCalculation();
   }
@@ -2044,6 +2130,10 @@ window.updateModalInvestCalculation = () => {
   const plan = window.activeInvestModalState;
   const input = document.getElementById('modalInvestAmountInput');
   const amt = parseFloat(input?.value) || 0;
+
+  document.querySelectorAll('#modalQuickAmountChips .inst-chip-btn').forEach(btn => {
+    btn.classList.toggle('active', Number(btn.dataset.chipVal) === amt);
+  });
 
   const dailyProfit = amt * plan.rate;
   const weekProfit = dailyProfit * 7;
@@ -2125,14 +2215,24 @@ window.switchInvestFundingTab = (tab) => {
 
 // Update crypto address & QR in modal
 window.updateModalCryptoRail = (coin) => {
+  const defaultNetworks = {
+    BTC: 'Bitcoin Network (Native SegWit)',
+    USDT: 'TRC-20 (Tron Network)',
+    ETH: 'ERC-20 (Ethereum Mainnet)',
+    SOL: 'Solana Network'
+  };
   let addr = COIN_FALLBACK_ADDRESSES[coin] || COIN_FALLBACK_ADDRESSES['BTC'];
+  let netLabel = defaultNetworks[coin] || coin;
   if (window.valterraAdmin && window.valterraAdmin.getDepositData) {
     const depData = window.valterraAdmin.getDepositData(coin);
     if (depData && depData.address) addr = depData.address;
+    if (depData && depData.network) netLabel = depData.network;
   }
 
   const addrInput = document.getElementById('modalCryptoAddressInput');
   if (addrInput) addrInput.value = addr;
+  const networkBadge = document.getElementById('modalCryptoNetworkBadge');
+  if (networkBadge) networkBadge.innerText = netLabel;
 
   // Render QR
   const canvas = document.getElementById('modalCryptoQrCanvas');
@@ -2162,14 +2262,28 @@ window.updateModalCryptoRail = (coin) => {
 // Copy modal crypto address
 window.copyModalCryptoAddress = () => {
   const addrInput = document.getElementById('modalCryptoAddressInput');
-  if (addrInput && addrInput.value) {
-    navigator.clipboard.writeText(addrInput.value).then(() => {
-      window.showToast('Official vault custody address copied to clipboard.', 'success');
-    }).catch(() => {
+  const copyBtn = document.getElementById('modalCopyCryptoBtn');
+  if (!addrInput || !addrInput.value) return;
+
+  const markCopied = () => {
+    window.showToast('Official vault custody address copied to clipboard.', 'success');
+    if (copyBtn) {
+      const orig = copyBtn.innerHTML;
+      copyBtn.innerHTML = '<i class="fas fa-check"></i> Copied';
+      setTimeout(() => { copyBtn.innerHTML = orig; }, 1800);
+    }
+  };
+
+  if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+    navigator.clipboard.writeText(addrInput.value).then(markCopied).catch(() => {
       addrInput.select();
       document.execCommand('copy');
-      window.showToast('Official vault custody address copied.', 'success');
+      markCopied();
     });
+  } else {
+    addrInput.select();
+    document.execCommand('copy');
+    markCopied();
   }
 };
 
@@ -2203,6 +2317,9 @@ window.executeBalanceInvestment = () => {
 
 // Execution from Crypto (handles authenticated investors and guest onboarding cleanly)
 let cryptoSubmitInFlight = false;
+window.__resetCryptoSubmitLock = () => {
+  cryptoSubmitInFlight = false;
+};
 window.executeCryptoInvestment = async () => {
   if (cryptoSubmitInFlight) return;
   const plan = window.activeInvestModalState || {};
@@ -2210,18 +2327,60 @@ window.executeCryptoInvestment = async () => {
   const planMin = Number(plan.min) || 500;
   const planRate = Number(plan.rate) || 0.10;
 
+  const feedbackEl = document.getElementById('modalCryptoFeedback');
+  const clearFeedback = () => {
+    if (feedbackEl) {
+      feedbackEl.style.display = 'none';
+      feedbackEl.textContent = '';
+    }
+  };
+  const reportIssue = (message, focusEl, toastType = 'error') => {
+    if (window.showToast) {
+      window.showToast(message, toastType);
+    }
+    if (feedbackEl) {
+      const safeText = String(message || '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+      feedbackEl.innerHTML = `<i class="fas fa-circle-exclamation" style="margin-top:0.15rem; flex-shrink:0;"></i><span>${safeText}</span>`;
+      feedbackEl.style.display = 'flex';
+    }
+    if (focusEl) {
+      if (focusEl.style) focusEl.style.borderColor = '#EF4444';
+      if (typeof focusEl.scrollIntoView === 'function') {
+        try { focusEl.scrollIntoView({ behavior: 'smooth', block: 'center' }); } catch (e) {}
+      }
+      if (typeof focusEl.focus === 'function') {
+        focusEl.focus();
+      }
+    }
+  };
+  const withBoundedWait = (promise, ms = 6500) => {
+    let timer = null;
+    return Promise.race([
+      Promise.resolve(promise),
+      new Promise(resolve => {
+        timer = setTimeout(() => resolve(null), ms);
+      })
+    ]).finally(() => {
+      if (timer) clearTimeout(timer);
+    });
+  };
+
+  clearFeedback();
+
   const input = document.getElementById('modalInvestAmountInput');
-  const rawAmt = String(input?.value || '').trim();
+  if (input && input.style) input.style.borderColor = '#C4DCD1';
+  const rawAmt = String(input?.value || '').replace(/,/g, '').trim();
   const amt = rawAmt === '' ? NaN : parseFloat(rawAmt);
 
   if (!Number.isFinite(amt) || amt <= 0) {
-    window.showToast('Please enter a valid investment amount.', 'error');
-    if (input) input.focus();
+    reportIssue('Please enter a valid investment amount.', input, 'error');
     return;
   }
   if (amt < planMin) {
-    window.showToast(`Minimum deposit for ${planTitle} is $${planMin.toLocaleString()}.`, 'error');
-    if (input) input.focus();
+    reportIssue(`Minimum deposit for ${planTitle} is $${planMin.toLocaleString()}.`, input, 'error');
     return;
   }
 
@@ -2248,7 +2407,7 @@ window.executeCryptoInvestment = async () => {
       if (window.activateInvestmentPlan) {
         const started = window.activateInvestmentPlan(planTitle, amt, 'crypto', { coin, txHash: hash });
         if (started && window.valterraAdmin && typeof window.valterraAdmin.waitForPlatformSync === 'function') {
-          await window.valterraAdmin.waitForPlatformSync();
+          await withBoundedWait(window.valterraAdmin.waitForPlatformSync(), 6500);
         }
       }
       return;
@@ -2265,40 +2424,33 @@ window.executeCryptoInvestment = async () => {
 
     const guestSection = document.getElementById('modalCryptoGuestSection');
     if (guestSection) guestSection.style.display = 'block';
+    [guestNameInput, guestEmailInput, guestPassInput].forEach(el => {
+      if (el && el.style) el.style.borderColor = '#DFECE5';
+    });
 
     if (!guestName || guestName.length < 2) {
-      window.showToast('Please enter your full legal name to allocate this plan.', 'info');
-      if (guestNameInput) {
-        guestNameInput.focus();
-        guestNameInput.style.borderColor = '#10B981';
-      }
+      reportIssue('Please enter your full legal name to allocate this plan.', guestNameInput, 'info');
       return;
     }
 
     if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
-      window.showToast('Please enter a valid email address to receive your allocation receipt.', 'info');
-      if (guestEmailInput) {
-        guestEmailInput.focus();
-        guestEmailInput.style.borderColor = '#10B981';
-      }
+      reportIssue('Please enter a valid email address to receive your allocation receipt.', guestEmailInput, 'info');
       return;
     }
 
     if (window.valterraEmailSecurity && typeof window.valterraEmailSecurity.verifyEmail === 'function') {
-      const emailCheck = await window.valterraEmailSecurity.verifyEmail(cleanEmail).catch(() => ({ valid: true }));
+      const emailCheck = await withBoundedWait(
+        window.valterraEmailSecurity.verifyEmail(cleanEmail).catch(() => ({ valid: true })),
+        5000
+      );
       if (emailCheck && emailCheck.valid === false) {
-        window.showToast('⛔ ' + (emailCheck.reason || 'Please use a valid personal or corporate email address.'), 'error');
-        if (guestEmailInput) guestEmailInput.focus();
+        reportIssue('⛔ ' + (emailCheck.reason || 'Please use a valid personal or corporate email address.'), guestEmailInput, 'error');
         return;
       }
     }
 
     if (!guestPassword || guestPassword.length < 8) {
-      window.showToast('Please enter a password (at least 8 characters) to secure your account and submit this deposit.', 'info');
-      if (guestPassInput) {
-        guestPassInput.focus();
-        guestPassInput.style.borderColor = '#10B981';
-      }
+      reportIssue('Please enter a password (at least 8 characters) to secure your account and submit this deposit.', guestPassInput, 'info');
       return;
     }
 
@@ -2344,6 +2496,7 @@ window.executeCryptoInvestment = async () => {
                 sessionStorage.removeItem('valterra_logged_out');
               } catch (e) {}
 
+              if (window.updateHeaderAuthUI) window.updateHeaderAuthUI();
               if (window.valterraLiveSync && window.valterraLiveSync.ensure) window.valterraLiveSync.ensure();
               if (window.refreshInvestorFromServer) {
                 await window.refreshInvestorFromServer({ force: true }).catch(() => false);
@@ -2351,9 +2504,24 @@ window.executeCryptoInvestment = async () => {
               if (window.activateInvestmentPlan) {
                 const started = window.activateInvestmentPlan(planTitle, amt, 'crypto', { coin, txHash: hash });
                 if (started && window.valterraAdmin && typeof window.valterraAdmin.waitForPlatformSync === 'function') {
-                  await window.valterraAdmin.waitForPlatformSync();
+                  await withBoundedWait(window.valterraAdmin.waitForPlatformSync(), 6500);
                 }
               }
+              return;
+            }
+            const signInErr = String(signInRes?.error || '').toLowerCase();
+            if (signInErr.includes('confirm') || signInErr.includes('verif')) {
+              try {
+                sessionStorage.setItem('valterra_pending_email', cleanEmail);
+              } catch (e) {}
+              window.pendingInvestment = { planName: planTitle, amount: amt, fundingMethod: 'crypto', coin, txHash: hash };
+              window.closeAllModals();
+              window.navigateTo('verify-email');
+              window.showToast(`An account for ${cleanEmail} already exists and awaits email verification. Check your inbox or verify below, then sign in.`, 'info');
+              return;
+            }
+            if (signInErr.includes('invalid') || signInErr.includes('credential') || signInErr.includes('password')) {
+              reportIssue('An account with this email already exists, but the password entered did not match. Enter your account password or click Sign In above.', guestPassInput, 'error');
               return;
             }
           }
@@ -2374,7 +2542,7 @@ window.executeCryptoInvestment = async () => {
           return;
         }
 
-        window.showToast(sbRes.error || 'Could not create your account. Please verify your details and try again.', 'error');
+        reportIssue(sbRes.error || 'Could not create your account. Please verify your details and try again.', null, 'error');
         return;
       }
 
@@ -2499,33 +2667,43 @@ window.executeCryptoInvestment = async () => {
     try {
       const verifyHeaders = { 'Content-Type': 'application/json' };
       if (signupSessionToken) verifyHeaders.Authorization = `Bearer ${signupSessionToken}`;
-      await fetch('/api/verify-email', {
-        method: 'POST',
-        headers: verifyHeaders,
-        body: JSON.stringify({
-          action: 'init_pending',
-          id: assignedUserId,
-          email: cleanEmail,
-          pendingDeposit: depRecord,
-          initialInvestment: invContract,
-          initialTransaction: txObj
-        })
-      }).catch(() => {});
+      const verifyAbort = typeof AbortController === 'function' ? new AbortController() : null;
+      const verifyTimer = verifyAbort ? setTimeout(() => verifyAbort.abort(), 6000) : null;
+      try {
+        await fetch('/api/verify-email', {
+          method: 'POST',
+          headers: verifyHeaders,
+          body: JSON.stringify({
+            action: 'init_pending',
+            id: assignedUserId,
+            email: cleanEmail,
+            pendingDeposit: depRecord,
+            initialInvestment: invContract,
+            initialTransaction: txObj
+          }),
+          ...(verifyAbort ? { signal: verifyAbort.signal } : {})
+        }).catch(() => {});
+      } finally {
+        if (verifyTimer) clearTimeout(verifyTimer);
+      }
 
       if (signupSessionToken && window.valterraPlatform) {
-        await window.valterraPlatform.apply([
-          { op: 'upsertDeposit', record: depRecord },
-          { op: 'setInvestments', userId: assignedUserId, investments: [invContract] },
-          { op: 'setTransactions', userId: assignedUserId, transactions: [txObj] }
-        ]).catch(() => {});
+        await withBoundedWait(
+          window.valterraPlatform.apply([
+            { op: 'upsertDeposit', record: depRecord },
+            { op: 'setInvestments', userId: assignedUserId, investments: [invContract] },
+            { op: 'setTransactions', userId: assignedUserId, transactions: [txObj] }
+          ]).catch(() => {}),
+          6500
+        );
       }
       if (window.valterraAdmin && typeof window.valterraAdmin.waitForPlatformSync === 'function') {
-        await window.valterraAdmin.waitForPlatformSync();
+        await withBoundedWait(window.valterraAdmin.waitForPlatformSync(), 6500);
       }
     } catch (e) {}
 
     if (window.sbSignOut) {
-      try { await window.sbSignOut(); } catch (e) {}
+      try { await withBoundedWait(window.sbSignOut(), 4000); } catch (e) {}
     }
     if (window.valterraSMTP && window.valterraSMTP.sendActivationEmail) {
       window.valterraSMTP.sendActivationEmail(guestName, cleanEmail);
@@ -2539,6 +2717,9 @@ window.executeCryptoInvestment = async () => {
     }
     window.showToast(`📋 Deposit for ${planTitle} ($${amt.toLocaleString()}) submitted! Check your email (${cleanEmail}) to verify your account, then sign in.`, 'success');
     window.navigateTo('verify-email');
+  } catch (err) {
+    console.error('Deposit submission error:', err);
+    reportIssue('Unable to submit deposit right now. Please check your connection and try again.', null, 'error');
   } finally {
     cryptoSubmitInFlight = false;
     if (submitBtn) {
