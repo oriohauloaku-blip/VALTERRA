@@ -602,6 +602,27 @@
     }
   };
 
+  // Send ONE changed deposit or withdrawal to the server. Never upload a whole
+  // local list: another device's list is different, and that would erase records.
+  const pushPendingTransactionsToSupabase = async (kind, record, opts) => {
+    if (!record || !record.id) return;
+    const queue = kind === 'withdrawal' ? 'withdrawal' : 'deposit';
+    const op = queue === 'withdrawal' ? 'upsertWithdrawal' : 'upsertDeposit';
+    try {
+      if (window.valterraPlatform) {
+        markQueued(queue, record.id);
+        const res = await applyPlatformSerialized({ op, record });
+        if (isFinalAnswer(res)) markSent(queue, record.id);
+      }
+      await syncSingleItemToPendingQueue(queue, record);
+      if ((!opts || !opts.silentBroadcast) && window.valterraBroadcast) {
+        window.valterraBroadcast('action_queue_updated', { id: record.id, synced: true });
+      }
+    } catch (e) {
+      console.warn('Queue push notice:', e);
+    }
+  };
+
   const INITIAL_SEED_DELETED_DEPOSITS = ['DEP-8841-BTC', 'DEP-9042-USDT', 'DEP-9183-ETH', 'DEP-7721-BTC'];
   const INITIAL_SEED_DELETED_WITHDRAWALS = ['WD-7712-USDT', 'WD-6641-BTC', 'WD-5510-USDT'];
   let deletedDepositsCache = [...INITIAL_SEED_DELETED_DEPOSITS];

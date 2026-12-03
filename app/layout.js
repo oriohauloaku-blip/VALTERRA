@@ -60,11 +60,11 @@ export default function RootLayout({ children }) {
           rel="stylesheet"
           href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css"
         />
-        <link rel="stylesheet" href="/css/tokens.css?v=20261202-3" />
-        <link rel="stylesheet" href="/css/styles.css?v=20261202-3" />
-        <link rel="stylesheet" href="/css/dashboard.css?v=20261202-3" />
-        <link rel="stylesheet" href="/css/dashboard-luxury.css?v=20261202-3" />
-        <link rel="stylesheet" href="/css/admin-console.css?v=20261202-3" />
+        <link rel="stylesheet" href="/css/tokens.css?v=20261202-4" />
+        <link rel="stylesheet" href="/css/styles.css?v=20261202-4" />
+        <link rel="stylesheet" href="/css/dashboard.css?v=20261202-4" />
+        <link rel="stylesheet" href="/css/dashboard-luxury.css?v=20261202-4" />
+        <link rel="stylesheet" href="/css/admin-console.css?v=20261202-4" />
         {CLIENT_SCRIPTS.map((src) => (
           <link key={src} rel="preload" as="script" href={src} />
         ))}

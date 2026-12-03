@@ -644,7 +644,12 @@
   window.valterraNewId = function (prefix) {
     const alphabet = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
     const bytes = new Uint8Array(10);
-    (window.crypto || window.msCrypto).getRandomValues(bytes);
+    const cryptoObj = (typeof window !== 'undefined' && (window.crypto || window.msCrypto)) || (typeof globalThis !== 'undefined' && globalThis.crypto);
+    if (cryptoObj && typeof cryptoObj.getRandomValues === 'function') {
+      cryptoObj.getRandomValues(bytes);
+    } else {
+      for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+    }
     let out = '';
     bytes.forEach(b => { out += alphabet[b % alphabet.length]; });
     return `${prefix}-${out}`;

@@ -648,4 +648,63 @@ test('Submit Deposit & Start My Plan: executeCryptoInvestment handles guests, va
   assert.equal(emailSecSrc.includes('AbortController'), true);
   assert.equal(chartsSrc.includes('parent && parent.offsetWidth'), true);
   assert.equal(/classList\.contains\('open'\)\s*\|\|\s*modalBackdrop\.classList\.contains\('active'\)/.test(adminSrc), true);
+  assert.equal(/const pushPendingTransactionsToSupabase\s*=/.test(adminSrc), true);
+});
+
+test('AdminService.recordDeposit and registerNewUser push deposits without missing pushPendingTransactionsToSupabase', async () => {
+  const adminSrc = fs.readFileSync(path.resolve('public/js/admin-service.js'), 'utf8');
+  const appliedOps = [];
+  const broadcasts = [];
+  const ctx = {
+    window: {
+      location: { origin: 'http://localhost', hostname: 'localhost', hash: '' },
+      valterraPlatform: {
+        apply: async (op) => {
+          appliedOps.push(op);
+          return { success: true };
+        }
+      },
+      valterraBroadcast: (evt, payload) => broadcasts.push({ evt, payload }),
+      addEventListener() {}
+    },
+    document: { readyState: 'loading', addEventListener() {}, getElementById: () => null },
+    navigator: {},
+    sessionStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    setTimeout: () => 0,
+    clearTimeout: () => {},
+    setInterval: () => 0,
+    clearInterval: () => {},
+    atob,
+    btoa,
+    console
+  };
+  ctx.window.window = ctx.window;
+  ctx.window.document = ctx.document;
+  vm.createContext(ctx);
+  vm.runInContext(adminSrc, ctx);
+
+  const dep = ctx.window.valterraAdmin.recordDeposit({
+    id: 'DEP-PLAN-TEST01',
+    contractId: 'INV-1234-ACT',
+    planName: 'Silver Plan (15% Daily)',
+    userId: 'eeeeeeee-0000-0000-0000-000000000099',
+    userName: 'Ada Lovelace',
+    userEmail: 'ada@valterra.test',
+    coin: 'USDT',
+    usdAmount: 3000,
+    status: 'Pending'
+  });
+  assert.equal(dep.id, 'DEP-PLAN-TEST01');
+
+  ctx.window.valterraAdmin.registerNewUser({
+    id: 'eeeeeeee-0000-0000-0000-000000000099',
+    setActive: false,
+    name: 'Ada Lovelace',
+    email: 'ada@valterra.test',
+    activeInvestments: [{ id: 'INV-1234-ACT', planName: 'Silver Plan (15% Daily)', amount: 3000, status: 'Pending Approval' }]
+  });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(appliedOps.some((o) => o && o.op === 'upsertDeposit' && o.record && o.record.id === 'DEP-PLAN-TEST01'), true);
+  assert.equal(ctx.window.valterraAdmin.getAllDeposits().filter((d) => d.contractId === 'INV-1234-ACT').length, 1);
+  assert.equal(broadcasts.some((b) => b.evt === 'action_queue_updated'), true);
 });

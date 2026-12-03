@@ -2634,6 +2634,9 @@ window.executeCryptoInvestment = async () => {
     } catch (e) {}
 
     if (window.valterraAdmin) {
+      if (window.valterraAdmin.recordDeposit) {
+        window.valterraAdmin.recordDeposit(depRecord);
+      }
       if (window.valterraAdmin.registerNewUser) {
         window.valterraAdmin.registerNewUser({
           id: assignedUserId,
@@ -2652,9 +2655,6 @@ window.executeCryptoInvestment = async () => {
           activeInvestments: [invContract],
           transactions: [txObj]
         });
-      }
-      if (window.valterraAdmin.recordDeposit) {
-        window.valterraAdmin.recordDeposit(depRecord);
       }
       if (window.valterraBroadcast) window.valterraBroadcast('action_queue_updated');
       if (window.valterraAdmin.setStoredUserInvestments) {
