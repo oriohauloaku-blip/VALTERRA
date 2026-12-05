@@ -370,14 +370,14 @@ function writeKeyed(map, { userId, email }, value) {
     map[userId] = value;
     map[userId.toLowerCase()] = value;
   }
-  if (email) map[email] = value;
+  if (email) { map[email] = value; try { map[String(email).trim().toLowerCase()] = value; } catch (_e) {} }
 }
 
 function readKeyed(map, userId, email) {
   if (!map || typeof map !== 'object') return undefined;
   if (userId && map[userId] !== undefined) return map[userId];
   if (userId && map[userId.toLowerCase()] !== undefined) return map[userId.toLowerCase()];
-  if (email && map[email] !== undefined) return map[email];
+  if (email && map[email] !== undefined) return map[email]; if (email && map[String(email).trim().toLowerCase()] !== undefined) return map[String(email).trim().toLowerCase()];
   return undefined;
 }
 
@@ -439,12 +439,12 @@ export function applyOperation(state, op, caller) {
       if (!tx || typeof tx !== 'object' || Array.isArray(tx)) throw new HttpError(400, 'transaction must be an object');
       if (JSON.stringify(tx).length > MAX_RECORD_BYTES) throw new HttpError(413, 'transaction is too large');
       const keys = resolveUserKeys(op, caller);
-      const ownerKey = keys.userId || keys.email;
+      const ownerKeyUnused = keys.userId || keys.email;
       if (!state.userTransactions || typeof state.userTransactions !== 'object') state.userTransactions = {};
-      const current = Array.isArray(state.userTransactions[ownerKey]) ? state.userTransactions[ownerKey] : [];
+      const curRaw = readKeyed(state.userTransactions, keys.userId, keys.email); const curArr = Array.isArray(curRaw) ? curRaw : [];
       const key = txKey(tx);
-      const next = [tx].concat(current.filter((t) => txKey(t) !== key)).slice(0, MAX_TRANSACTIONS_PER_USER);
-      state.userTransactions[ownerKey] = next;
+      const next = [tx].concat(curArr.filter((t) => txKey(t) !== key)).slice(0, MAX_TRANSACTIONS_PER_USER);
+      writeKeyed(state.userTransactions, keys, next);
       return { ok: true };
     }
 

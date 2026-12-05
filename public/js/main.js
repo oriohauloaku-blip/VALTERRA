@@ -55,7 +55,8 @@ class ValterraApp {
     }
 
     const draw = () => {
-      ctx.clearRect(0, 0, w, h);
+      if (document.hidden || !canvas.offsetParent) { requestAnimationFrame(draw); return; }
+ctx.clearRect(0, 0, w, h);
 
       points.forEach((p, idx) => {
         p.x += p.vx;
@@ -1251,7 +1252,12 @@ class ValterraApp {
     if (this.cmcTickInterval) clearInterval(this.cmcTickInterval);
 
     this.cmcTickInterval = setInterval(() => {
-      Object.keys(this.cmcData).forEach(sym => {
+      if (document.hidden) return;
+ const __homeActive = document.getElementById('view-home')?.classList.contains('active');
+ const __cmcCanvas = document.getElementById('cmcLiveChartCanvas');
+ const __canvasVisible = Boolean(__cmcCanvas && __cmcCanvas.offsetParent !== null);
+ if (!__homeActive && !__canvasVisible) return;
+ Object.keys(this.cmcData).forEach(sym => {
         const item = this.cmcData[sym];
         const isCurrent = (sym === this.currentCmcAsset);
 
@@ -1306,12 +1312,12 @@ class ValterraApp {
           }
 
           // Re-render chart if user is not hovering
-          if (!this.hoverCandle) {
+          if (!this.hoverCandle && !document.hidden) {
             this.renderCmcChart();
           }
         }
       });
-    }, 2800);
+    }, 8000);
   }
 
   // Institutional Candlestick & Market Chart Canvas Engine

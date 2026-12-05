@@ -1549,19 +1549,22 @@
       return false;
     }
 
-    // Generate & Validate reCAPTCHA v3 bot protection (non-blocking if script/network unavailable)
-    const recaptcha = await window.verifyRecaptchaAction(
+    // Run reCAPTCHA + Supabase sign-in in parallel so the bot check never blocks auth.
+    const recaptchaPromise = window.verifyRecaptchaAction(
       'login',
       '⛔ Automated bot login blocked by Google reCAPTCHA.'
     );
+    const signInPromise = (window.isSupabaseConfigured && window.isSupabaseConfigured())
+      ? window.sbSignIn(email, password)
+      : Promise.resolve(null);
+    const recaptcha = await recaptchaPromise;
     if (recaptcha.blocked) return false;
 
     // Supabase Backend Sign In (live source of truth)
-    let sbRes = null;
+    let sbRes = await signInPromise;
     let platformView = null;
     let matchedUser = null;
-    if (window.isSupabaseConfigured && window.isSupabaseConfigured()) {
-      sbRes = await window.sbSignIn(email, password);
+    if (sbRes) {
       if (!sbRes.success && !sbRes.mock) {
         const errMsg = sbRes.error || 'Invalid email or password';
         if (/email not confirmed/i.test(errMsg)) {
@@ -1724,7 +1727,9 @@
     const displayName = matchedUser?.name || investorState.user.name || 'Investor';
     window.showToast(`Welcome back, ${displayName}. Vault unlocked.`, 'success');
 
-    const serverSyncPromise = window.refreshInvestorFromServer
+    // Profile + platform view above are already fresh from this login, so only
+    // re-sync when a pending investment needs server state first.
+    const serverSyncPromise = (window.pendingInvestment && window.refreshInvestorFromServer)
       ? window.refreshInvestorFromServer({ force: true }).catch(() => false)
       : Promise.resolve(false);
 
@@ -2496,15 +2501,15 @@
         liquidSub.innerHTML = `Available to withdraw: <strong>$${liveAvail.toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2})}</strong> • Paid daily`;
       }
 
-      // 5. Periodically sync back to admin storage every 10 ticks (25 seconds)
+      // 5. Periodically sync back every 24 ticks (~60s); the 30s refresh loop pulls, so no forced pull here.
       if (!window._yieldTickCount) window._yieldTickCount = 0;
       window._yieldTickCount++;
-      if (window._yieldTickCount % 10 === 0 && window.valterraAdmin && window.valterraAdmin.updateUser && u.id) {
-        // Pull first, then write back, so this device never overwrites a newer
-        // change made on another device (or by the admin desk).
+      if (window._yieldTickCount % 24 === 0 && window.valterraAdmin && window.valterraAdmin.updateUser && u.id) {
+        // Local-only write-back; the 30s refresh loop already pulls.
+        // (removed forced pull: it doubled server traffic every 25s)
         const writeBack = () => {
           const fresh = investorState.user;
-          if (!fresh || fresh.id !== u.id) return;
+          if (!fresh || fresh.id !== u.id || !fresh.activeInvestments || fresh.activeInvestments.length === 0) return;
           window.valterraAdmin.updateUser(fresh.id, {
             profitVal: fresh.profitVal,
             portfolioVal: Math.max(principal + liveProfit, Number(fresh.portfolioVal) || 0),
@@ -2514,15 +2519,12 @@
             window.valterraAdmin.setStoredUserInvestments(fresh.id, fresh.email, fresh.activeInvestments);
           }
         };
-        const pull = window.refreshInvestorFromServer
-          ? window.refreshInvestorFromServer({ force: true })
-          : Promise.resolve(false);
-        pull.then(writeBack, writeBack);
+        writeBack(); // local write-back only
       }
     };
 
     updateTick();
-    window.liveYieldInterval = setInterval(updateTick, 2500);
+    window.liveYieldInterval = setInterval(() => { if (!document.hidden) updateTick(); }, 5000);
   };
 
   // 8. Render Active Investments Contracts in Dashboard
@@ -3099,7 +3101,8 @@
           window.valterraAdmin.getAllUsers().find(x => x.email && x.email.toLowerCase() === email);
 
         const bal = Number(profile.balance) || 0;
-        const liq = (profile.liquid_usd !== undefined && profile.liquid_usd !== null) ? Number(profile.liquid_usd) : bal;
+        const serverLiq = (profile.liquid_usd !== undefined && profile.liquid_usd !== null) ? Number(profile.liquid_usd) : bal;
+        const liq = Math.max(serverLiq, Number(profile.profit_val) || 0);
         const prof = Number(profile.profit_val) || 0;
         const goldOz = (Number(profile.gold_balance_grams) || 0) / 31.1035;
         const verState = resolveLiveVerificationState(session.user, profile, view);
