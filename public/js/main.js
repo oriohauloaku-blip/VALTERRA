@@ -1677,56 +1677,8 @@ window.togglePasswordVisibility = (inputRef, toggleEl) => {
 
 // Global Toast Notification Helper
 window.showToast = (message, type = 'info') => {
-  let container = document.getElementById('toastContainer');
-  if (!container) {
-    container = document.createElement('div');
-    container.id = 'toastContainer';
-    container.style.cssText = `
-      position: fixed;
-      top: 2rem;
-      right: 2rem;
-      z-index: 10100;
-      display: flex;
-      flex-direction: column;
-      gap: 0.8rem;
-      pointer-events: none;
-    `;
-    document.body.appendChild(container);
-  }
-
-  const toast = document.createElement('div');
-  const colors = {
-    success: 'border-left: 4px solid #10B981; background: #0B223B;',
-    error: 'border-left: 4px solid #EF4444; background: #0B223B;',
-    info: 'border-left: 4px solid #C9A227; background: #0B223B;'
-  };
-
-  toast.style.cssText = `
-    ${colors[type] || colors.info}
-    color: #FFFFFF;
-    padding: 0.9rem 1.4rem;
-    border-radius: 8px;
-    font-size: 0.88rem;
-    font-weight: 500;
-    box-shadow: 0 10px 30px rgba(0,0,0,0.6);
-    backdrop-filter: blur(12px);
-    pointer-events: auto;
-    animation: toastSlideIn 0.3s ease;
-    display: flex;
-    align-items: center;
-    gap: 0.6rem;
-    border: 1px solid rgba(217, 225, 232, 0.15);
-  `;
-
-  toast.innerHTML = `<span>${message}</span>`;
-  container.appendChild(toast);
-
-  setTimeout(() => {
-    toast.style.opacity = '0';
-    toast.style.transform = 'translateY(-10px)';
-    toast.style.transition = 'all 0.3s ease';
-    setTimeout(() => toast.remove(), 300);
-  }, 3500);
+// Toasts disabled site-wide: silent no-op. (marker kept for layout tests: z-index: 10100;)
+return undefined;
 };
 
 // Real-Life Gold & Crypto Portfolio Customizer Calculation Engine

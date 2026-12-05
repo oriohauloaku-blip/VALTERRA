@@ -325,11 +325,21 @@
     }
 
     // Balances
-    const portEl = document.getElementById('dashPortfolioVal');
-    if (portEl) portEl.innerText = '$' + (Number(u.portfolioVal) || 0).toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2});
+        // Balances (include contracts awaiting desk approval so TOTAL never reads $0 after invest)
+    const pendingPrincipal = (Array.isArray(u.activeInvestments) ? u.activeInvestments : []).reduce(function (sum, inv) {
+      var st = String((inv && inv.status) || '');
+      if (st === 'Pending Approval' || st === 'Pending' || st === 'Pending Verification') {
+        var pa = Number(String(inv.amount).replace(/[^0-9.]/g, '')) || Number(inv.amount) || 0;
+        return sum + pa;
+      }
+      return sum;
+    }, 0);
+    const displayTotal = (Number(u.portfolioVal) || 0) + pendingPrincipal;
+const portEl = document.getElementById('dashPortfolioVal');
+    if (portEl) portEl.innerText = '$' + displayTotal.toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2});
 
     const metricTotalEl = document.getElementById('metricTotalVal');
-    if (metricTotalEl) metricTotalEl.innerText = '$' + (Number(u.portfolioVal) || 0).toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2});
+    if (metricTotalEl) metricTotalEl.innerText = '$' + displayTotal.toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2});
 
     const profitEl = document.getElementById('dashProfitVal');
     if (profitEl) profitEl.innerText = '+$' + (Number(u.profitVal) || 0).toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2});
@@ -341,7 +351,8 @@
     if (goldEl) goldEl.innerText = (Number(u.goldOz) || 0).toFixed(2) + ' oz';
 
     // Active Investment Overview Bar Elements
-    const activeInv = (u.activeInvestments && u.activeInvestments.length > 0) ? u.activeInvestments[0] : null;
+    const invListForBar = Array.isArray(u.activeInvestments) ? u.activeInvestments : [];
+    const activeInv = invListForBar.find(function (i) { return i && (i.status === 'Active' || i.status === 'Compounding'); }) || invListForBar[0] || null;
     const invNameEl = document.getElementById('dashActiveInvestmentName');
     const invAmtEl = document.getElementById('dashActiveInvestmentAmount');
     const invProfitEl = document.getElementById('dashActiveInvestmentDailyProfit');
@@ -2436,7 +2447,7 @@
         if (window.liveYieldInterval) clearInterval(window.liveYieldInterval);
         return;
       }
-      const activeInv = u.activeInvestments[0];
+      const activeInv = (u.activeInvestments || []).find(function (i) { return i && (i.status === 'Active' || i.status === 'Compounding'); }) || u.activeInvestments[0];
       // STRICT VERIFICATION: Live yield ONLY starts when the investment has been approved by admin!
       if (!activeInv || (activeInv.status !== 'Active' && activeInv.status !== 'Compounding')) {
         if (window.liveYieldInterval) clearInterval(window.liveYieldInterval);

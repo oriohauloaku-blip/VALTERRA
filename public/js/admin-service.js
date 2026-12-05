@@ -3408,7 +3408,8 @@
       }
 
       const distributedAdd = isPlanDep ? dailyProfit : 0;
-const principalAdd = (isPlanDep && !isBalanceFunding) ? addAmt : (!isPlanDep ? addAmt : 0);
+const principalAdd = (isPlanDep || !isBalanceFunding) ? addAmt : 0;
+// Principal always enters the portfolio on approval: balance escrow left liquid, crypto never touched it.
       const newLiquid = (Number(u.liquidUSD) || 0) + distributedAdd + (isPlanDep ? 0 : addAmt);
       const newPort = (Number(u.portfolioVal) || 0) + principalAdd + distributedAdd;
 
