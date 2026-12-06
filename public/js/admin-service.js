@@ -1424,6 +1424,11 @@
   window.valterraAdmin.getUserDailyRate = getUserDailyRate;
   window.valterraAdmin.getUserDailyReturn = getUserDailyReturn;
   window.valterraAdmin.getUserDistributedProfit = getUserDistributedProfit;
+  // live-sync.js calls this by name; the real renderer is defined further down this file.
+  window.refreshAdminViews = function() {
+    ['renderAdminUsersTable', 'renderAdminDepositsTable', 'renderAdminWithdrawalsTable', 'renderAdminRailsTable', 'updateAdminOverviewMetrics', 'renderOverviewPendingSettlements']
+      .forEach(fn => { try { if (typeof window[fn] === 'function') window[fn](); } catch (e) { console.warn(fn, e); } });
+  };
 
   // =========================================================================
   // ADMIN ACCOUNTS & AUTHENTICATION CONTROLLER
@@ -2290,6 +2295,9 @@
           return !deletedIds.includes(u.id) && (!u.email || !deletedIds.includes(u.email.toLowerCase()));
         });
         window.valterraAdmin.saveUsers();
+        // The admin may also be the signed-in investor in this tab: redraw their dashboard
+        // from the freshly pulled server copy so both views agree.
+        if (window.syncActiveInvestorState) window.syncActiveInvestorState();
       }
 
       // Reconcile any unqueued pending plan investments across synchronized users

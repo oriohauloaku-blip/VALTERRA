@@ -176,6 +176,11 @@
   };
 
   // Sync state with Admin active user
+  // live-sync.js calls this by name; the real renderer is defined further down this file.
+  window.renderTransactionsTable = function() {
+    if (window.renderFullTxTable) window.renderFullTxTable(investorState.transactions);
+  };
+
   window.syncActiveInvestorState = function() {
     let adminUser = null;
     if (window.valterraAdmin && window.valterraAdmin.getActiveUser) {
@@ -3157,13 +3162,9 @@ const portEl = document.getElementById('dashPortfolioVal');
         investorState.user.isLoggedIn = true;
         investorLastRefreshAt = Date.now();
 
+        // Redraw the whole dashboard from the server copy: balances, TOTAL, yield bar,
+        // contracts and ledger all come from the same pull.
         window.syncActiveInvestorState();
-        if (window.renderActiveInvestmentsTable) {
-          window.renderActiveInvestmentsTable(user.activeInvestments || []);
-        }
-        if (window.renderTransactionsTable) {
-          window.renderTransactionsTable();
-        }
         return true;
       } catch (err) {
         console.warn('Investor refresh notice:', err);

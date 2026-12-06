@@ -41,11 +41,7 @@
         .then(() => window.refreshAdminViews && window.refreshAdminViews())
         .catch(() => {});
     } else if (mode === 'investor' && window.refreshInvestorFromServer) {
-      window.refreshInvestorFromServer({ force: true })
-        .then(() => {
-          if (window.renderTransactionsTable) window.renderTransactionsTable();
-        })
-        .catch(() => {});
+      window.refreshInvestorFromServer({ force: true }).catch(() => {});
     }
   };
 
