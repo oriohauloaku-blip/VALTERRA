@@ -1742,8 +1742,7 @@
           sessionStorage.setItem('valterra_admin_session', 'true');
           sessionStorage.setItem('valterra_active_admin', JSON.stringify(activeAdmin));
           sessionStorage.setItem('valterra_admin_last_activity', nowStr);
-          window.showToast(`🔐 Welcome back, ${activeAdmin.name}! Connected to live database.`, 'success');
-          startAdminInactivityTracker();
+                    startAdminInactivityTracker();
           if (window.valterraLiveSync && window.valterraLiveSync.ensure) window.valterraLiveSync.ensure();
           await window.syncAdminFromSupabase();
           window.showAdminConsoleView({ skipSync: true });
@@ -1782,7 +1781,6 @@
       sessionStorage.setItem('valterra_active_admin', JSON.stringify(activeAdmin));
       sessionStorage.setItem('valterra_admin_last_activity', nowStr);
       startAdminInactivityTracker();
-      window.showToast(`🔐 Welcome back, ${activeAdmin.name}! Loading Console...`, 'success');
 
       let hasSupabaseSession = false;
       if (window.isSupabaseConfigured && window.isSupabaseConfigured()) {
@@ -3354,6 +3352,13 @@
     if (u) {
       const addAmt = Number(item.usdAmount) || 0;
       const isBalanceFunding = (item.fundingMethod === 'balance');
+      const preSettle = {
+        liquidUSD: u.liquidUSD,
+        portfolioVal: u.portfolioVal,
+        profitVal: u.profitVal,
+        tier: u.tier,
+        activeInvestments: Array.isArray(u.activeInvestments) ? u.activeInvestments.map(inv => Object.assign({}, inv)) : u.activeInvestments
+      };
       const isPlanDep = Boolean(item.planName || (item.id && item.id.includes('PLAN')) || (item.id && item.id.includes('ALLOC')) || item.contractId || (addAmt >= 500 && (!u.activeInvestments || u.activeInvestments.length === 0)));
       
       let rate = 0.10;
@@ -3367,6 +3372,7 @@
       else if (lower.includes('bullion')) rate = 0.08;
 
       const dailyProfit = Number((addAmt * rate).toFixed(2));
+      let settledContract = null;
 
       if (isPlanDep) {
         if (!Array.isArray(u.activeInvestments)) u.activeInvestments = [];
@@ -3404,6 +3410,7 @@
         u.tier = planName;
         // Credit the initial distributed daily return immediately upon approval
         u.profitVal = Math.max(Number(u.profitVal || 0), dailyProfit);
+        settledContract = existingIdx !== -1 ? u.activeInvestments[existingIdx] : u.activeInvestments[0];
         setStoredUserInvestments(u.id, u.email, u.activeInvestments);
       }
 
@@ -3416,27 +3423,10 @@ const principalAdd = (isPlanDep || !isBalanceFunding) ? addAmt : 0;
       u.liquidUSD = newLiquid;
       u.portfolioVal = newPort;
 
-      window.valterraAdmin.updateUser(u.id, {
-        liquidUSD: newLiquid,
-        portfolioVal: newPort,
-        profitVal: u.profitVal || 0,
-        activeInvestments: u.activeInvestments,
-        tier: u.tier
-      });
-      // NOTE: do NOT POST approve_deposit (it re-adds on top and double-credits).
-      // Await absolute balance/liquid writes + contract sync so AUM survives reload.
-      if (window.valterraApi) {
-        await window.valterraApi('/api/admin-users', {
-          method: 'PATCH',
-          body: { id: u.id, balance: newPort, liquid_usd: newLiquid, profit_val: u.profitVal || 0, selected_plan: u.tier, tier: u.tier }
-        }).then(function (res) {
-          if (!res.ok) window.showToast('Server balance write rejected (' + res.status + ') - AUM will not persist.', 'error');
-        }).catch(function () {});
-      }
-      if (window.valterraPlatform) {
-        await window.valterraPlatform.apply({ op: 'setInvestments', userId: u.id, email: u.email || '', investments: u.activeInvestments }).catch(function () {});
-      }
-      window.valterraAdmin.addUserTransaction(u.id, {
+      // The server owns the settle: it credits the profile, writes the contract
+      // and ledger row, and mirrors both into PLATFORM_STATE. The local mirror
+      // below only keeps the console in step until the next pull.
+      const settleTx = {
         date: new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', hour: '2-digit', minute: '2-digit' }),
         type: isPlanDep ? 'Plan Investment Approved' : 'Deposit Approved',
         category: 'deposit',
@@ -3444,12 +3434,77 @@ const principalAdd = (isPlanDep || !isBalanceFunding) ? addAmt : 0;
         amount: `+$${addAmt.toLocaleString(undefined, {minimumFractionDigits:2})}`,
         txid: item.txHash || ('TX-' + Math.floor(100000 + Math.random() * 900000)),
         status: 'Completed'
+      };
+      let settlePayload = null;
+      if (window.valterraApi) {
+        const settleRes = await window.valterraApi('/api/admin-users', {
+          method: 'POST',
+          body: {
+            action: 'approve_deposit',
+            depositId: item.id,
+            userId: u.id,
+            userEmail: u.email || item.userEmail || '',
+            amount: addAmt,
+            planName: isPlanDep ? planName : '',
+            dailyRate: rate,
+            dailyProfit: dailyProfit,
+            txHash: item.txHash || '',
+            coin: item.coin || 'BTC',
+            fundingMethod: isBalanceFunding ? 'balance' : 'crypto',
+            isPlan: isPlanDep,
+            contractId: settledContract ? settledContract.id : '',
+            txid: settleTx.txid,
+            txType: settleTx.type,
+            txDate: settleTx.date,
+            txAsset: settleTx.asset
+          }
+        }).catch(function () { return null; });
+        if (settleRes && settleRes.ok) settlePayload = await settleRes.json().catch(function () { return null; });
+      }
+      if (!settlePayload || !settlePayload.success) {
+        u.liquidUSD = preSettle.liquidUSD;
+        u.portfolioVal = preSettle.portfolioVal;
+        u.profitVal = preSettle.profitVal;
+        u.tier = preSettle.tier;
+        u.activeInvestments = preSettle.activeInvestments;
+        setStoredUserInvestments(u.id, u.email, u.activeInvestments);
+        window.valterraAdmin.updateUser(u.id, {
+          liquidUSD: u.liquidUSD,
+          portfolioVal: u.portfolioVal,
+          profitVal: u.profitVal,
+          activeInvestments: u.activeInvestments,
+          tier: u.tier
+        });
+        item.status = 'Pending';
+        window.valterraAdmin.saveDeposits(list);
+        await pushPendingTransactionsToSupabase('deposit', item).catch(function () {});
+        window.showToast('Settlement rejected by the server - the deposit is still pending.', 'error');
+        window.renderAdminDepositsTable();
+        window.renderOverviewPendingSettlements();
+        return;
+      }
+      const settledBalances = settlePayload.balances || null;
+      const finalLiquid = settledBalances ? Number(settledBalances.liquid_usd) : newLiquid;
+      const finalPort = settledBalances ? Number(settledBalances.balance) : newPort;
+      const finalProfit = settledBalances ? Number(settledBalances.profit_val) : (u.profitVal || 0);
+      u.liquidUSD = finalLiquid;
+      u.portfolioVal = finalPort;
+      u.profitVal = finalProfit;
+      window.valterraAdmin.updateUser(u.id, {
+        liquidUSD: finalLiquid,
+        portfolioVal: finalPort,
+        profitVal: finalProfit,
+        activeInvestments: u.activeInvestments,
+        tier: u.tier
       });
+      if (!Array.isArray(u.transactions)) u.transactions = [];
+      u.transactions.unshift(settleTx);
+      window.valterraAdmin.saveUsers();
 
       if (window.investorState && window.investorState.user && (window.investorState.user.id === u.id || (window.investorState.user.email && u.email && window.investorState.user.email.toLowerCase() === u.email.toLowerCase()))) {
-        window.investorState.user.liquidUSD = newLiquid;
-        window.investorState.user.portfolioVal = newPort;
-        window.investorState.user.profitVal = u.profitVal || 0;
+        window.investorState.user.liquidUSD = finalLiquid;
+        window.investorState.user.portfolioVal = finalPort;
+        window.investorState.user.profitVal = finalProfit;
         if (isPlanDep) {
           window.investorState.user.activeInvestments = u.activeInvestments;
           window.investorState.user.tier = u.tier;
@@ -3476,7 +3531,7 @@ const principalAdd = (isPlanDep || !isBalanceFunding) ? addAmt : 0;
     window.renderOverviewPendingSettlements();
   };
 
-  window.rejectDeposit = function(depId) {
+  window.rejectDeposit = async function(depId) {
     if (!confirm(`Are you sure you want to reject deposit ${depId}?`)) return;
     const list = window.valterraAdmin.getAllDeposits();
     const item = list.find(d => d.id === depId);
@@ -3488,6 +3543,34 @@ const principalAdd = (isPlanDep || !isBalanceFunding) ? addAmt : 0;
     // If this was an investment, remove pending contract and refund balance if needed
     const u = window.valterraAdmin.getUserById(item.userId) || window.valterraAdmin.users.find(usr => usr.email && item.userEmail && usr.email.toLowerCase() === item.userEmail.toLowerCase());
     if (u) {
+      // The server owns the rejection: it refunds balance escrow and drops the
+      // pending contract from PLATFORM_STATE. The local mirror below matches it.
+      let rejectOk = false;
+      if (window.valterraApi) {
+        const rejectRes = await window.valterraApi('/api/admin-users', {
+          method: 'POST',
+          body: {
+            action: 'reject_deposit',
+            depositId: item.id,
+            userId: u.id,
+            userEmail: u.email || item.userEmail || '',
+            amount: Number(item.usdAmount) || 0,
+            fundingMethod: item.fundingMethod || 'crypto',
+            contractId: item.contractId || '',
+            planName: item.planName || ''
+          }
+        }).catch(function () { return null; });
+        rejectOk = Boolean(rejectRes && rejectRes.ok);
+      }
+      if (!rejectOk) {
+        item.status = 'Pending';
+        window.valterraAdmin.saveDeposits(list);
+        await pushPendingTransactionsToSupabase('deposit', item).catch(function () {});
+        window.showToast('Rejection rejected by the server - the deposit is still pending.', 'error');
+        window.renderAdminDepositsTable();
+        window.renderOverviewPendingSettlements();
+        return;
+      }
       if (Array.isArray(u.activeInvestments)) {
         const invIdx = u.activeInvestments.findIndex(inv => inv.id === item.contractId || (item.planName && inv.planName === item.planName && inv.status !== 'Active'));
         if (invIdx !== -1) {

@@ -131,6 +131,7 @@ const ADMIN_ONLY_POST_ACTIONS = new Set([
   'get_platform_state',
   'sync_platform_state',
   'approve_deposit',
+  'reject_deposit',
   'approve_withdrawal',
   'get_pending_queue',
   'sync_pending_queue',

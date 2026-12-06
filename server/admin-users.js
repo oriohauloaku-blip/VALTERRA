@@ -201,66 +201,153 @@ async function createUserAccount(cfg, body, fetchImpl = fetch) {
 }
 
 async function approveDepositAction(cfg, body, fetchImpl = fetch) {
-  const { depositId, userId, amount, planName, dailyRate, dailyProfit, txHash, coin } = body || {};
-  if (userId && amount) {
-    const pRes = await fetchImpl(`${cfg.url}/rest/v1/profiles?id=eq.${encodeURIComponent(userId)}&select=*`, {
-      headers: { apikey: cfg.serviceKey, Authorization: `Bearer ${cfg.serviceKey}` }
-    });
-    if (pRes.ok) {
-      const pData = await pRes.json();
-      const curr = (Array.isArray(pData) && pData[0]) || {};
-      if (curr.status === 'suspended') {
-        return { status: 403, body: { success: false, error: 'Transaction rejected: User account is suspended by compliance.' } };
-      }
-      await fetchImpl(`${cfg.url}/rest/v1/profiles?id=eq.${encodeURIComponent(userId)}`, {
-        method: 'PATCH',
-        headers: srvHeaders(cfg.serviceKey),
-        body: JSON.stringify({
-          balance: (Number(curr.balance) || 0) + Number(amount),
-          liquid_usd: (Number(curr.liquid_usd) || 0) + Number(amount),
-          total_deposit: (Number(curr.total_deposit) || 0) + Number(amount),
-          tier: planName || curr.tier,
-          selected_plan: planName || curr.selected_plan,
-          updated_at: new Date().toISOString()
-        })
-      });
-    }
+  const {
+    depositId, userId, userEmail, amount, planName, dailyRate, dailyProfit,
+    txHash, coin, fundingMethod, isPlan, contractId, txid, txType, txDate, txAsset
+  } = body || {};
+
+  const amt = Number(amount) || 0;
+  if (!userId || !amt) {
+    return { status: 400, body: { success: false, error: 'userId and amount are required to settle a deposit' } };
   }
 
-  if (userId) {
+  const pRes = await fetchImpl(`${cfg.url}/rest/v1/profiles?id=eq.${encodeURIComponent(userId)}&select=*`, {
+    headers: srvHeaders(cfg.serviceKey)
+  });
+  if (!pRes.ok) {
+    return { status: 502, body: { success: false, error: 'Could not read the investor profile' } };
+  }
+  const pData = await pRes.json();
+  const curr = (Array.isArray(pData) && pData[0]) || null;
+  if (!curr) {
+    return { status: 404, body: { success: false, error: 'Investor profile not found' } };
+  }
+  if (curr.status === 'suspended') {
+    return { status: 403, body: { success: false, error: 'Transaction rejected: User account is suspended by compliance.' } };
+  }
+
+  const isBalanceFunding = String(fundingMethod || '').toLowerCase() === 'balance';
+  const isPlanDep = isPlan === true || Boolean(planName) || Boolean(contractId);
+  const rate = Number(dailyRate) || 0.10;
+  const profit = Number(dailyProfit) || Number((amt * rate).toFixed(2));
+
+  // Principal enters the portfolio on approval. Balance escrow never left liquid,
+  // and crypto funding never touched it either, so only a non-plan crypto deposit
+  // adds to liquid here.
+  const distributedAdd = isPlanDep ? profit : 0;
+  const principalAdd = (isPlanDep || !isBalanceFunding) ? amt : 0;
+  const newLiquid = (Number(curr.liquid_usd) || 0) + distributedAdd + (isPlanDep ? 0 : amt);
+  const newPort = (Number(curr.balance) || 0) + principalAdd + distributedAdd;
+  const newProfit = isPlanDep ? Math.max(Number(curr.profit_val) || 0, profit) : (Number(curr.profit_val) || 0);
+
+  const patch = {
+    balance: newPort,
+    liquid_usd: newLiquid,
+    profit_val: newProfit,
+    total_deposit: (Number(curr.total_deposit) || 0) + amt,
+    updated_at: new Date().toISOString()
+  };
+  if (isPlanDep) {
+    patch.tier = planName || curr.tier;
+    patch.selected_plan = planName || curr.selected_plan;
+  }
+
+  const patchRes = await fetchImpl(`${cfg.url}/rest/v1/profiles?id=eq.${encodeURIComponent(userId)}`, {
+    method: 'PATCH',
+    headers: srvHeaders(cfg.serviceKey),
+    body: JSON.stringify(patch)
+  });
+  if (!patchRes.ok) {
+    return { status: patchRes.status, body: { success: false, error: await patchRes.text() } };
+  }
+
+  const startedAt = new Date().toISOString();
+  const contract = isPlanDep ? {
+    id: contractId || ('INV-' + Math.floor(1000 + Math.random() * 9000) + '-ACT'),
+    planName: planName || 'Investment Plan',
+    amount: amt,
+    dailyRate: rate,
+    dailyProfit: profit,
+    startDate: txDate || new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', hour: '2-digit', minute: '2-digit' }),
+    startTimestamp: Date.now(),
+    status: 'Active',
+    accruedProfit: profit,
+    totalEarned: profit,
+    fundingMethod: isBalanceFunding ? 'balance' : 'crypto',
+    coin: coin || 'BTC',
+    txHash: txHash || ''
+  } : null;
+
+  if (contract) {
     await fetchImpl(`${cfg.url}/rest/v1/investments`, {
       method: 'POST',
-      headers: srvHeaders(cfg.serviceKey),
+      headers: srvHeaders(cfg.serviceKey, { Prefer: 'resolution=merge-duplicates' }),
       body: JSON.stringify({
         user_id: userId,
-        plan_name: planName || 'Investment Plan',
-        deposit_amount: Number(amount) || 1000,
-        amount: Number(amount) || 1000,
-        daily_profit_rate: Number(dailyRate) || 0.1,
-        daily_rate: Number(dailyRate) || 0.1,
-        daily_profit: Number(dailyProfit) || ((Number(amount) || 1000) * 0.1),
+        plan_name: contract.planName,
+        deposit_amount: amt,
+        amount: amt,
+        daily_profit_rate: rate,
+        daily_rate: rate,
+        daily_profit: profit,
         status: 'active',
-        funding_method: 'crypto',
+        funding_method: contract.fundingMethod,
         tx_hash: txHash || '',
-        started_at: new Date().toISOString()
+        started_at: startedAt
       })
     }).catch(() => {});
+  }
 
-    await fetchImpl(`${cfg.url}/rest/v1/transactions`, {
-      method: 'POST',
-      headers: srvHeaders(cfg.serviceKey),
-      body: JSON.stringify({
-        user_id: userId,
-        type: 'deposit',
-        category: 'deposit',
-        amount: Number(amount) || 1000,
-        currency: coin || 'USD',
-        status: 'completed',
-        tx_hash: txHash || '',
-        plan_name: planName || 'Investment Plan',
-        notes: 'Approved via Admin Protocol'
-      })
-    }).catch(() => {});
+  const ledger = {
+    date: txDate || new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', hour: '2-digit', minute: '2-digit' }),
+    type: txType || (isPlanDep ? 'Plan Investment Approved' : 'Deposit Approved'),
+    category: 'deposit',
+    asset: txAsset || coin || 'USD Liquid',
+    amount: `+$${amt.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
+    txid: txid || txHash || ('TX-' + Math.floor(100000 + Math.random() * 900000)),
+    status: 'Completed'
+  };
+
+  await fetchImpl(`${cfg.url}/rest/v1/transactions`, {
+    method: 'POST',
+    headers: srvHeaders(cfg.serviceKey),
+    body: JSON.stringify({
+      user_id: userId,
+      type: 'deposit',
+      category: 'deposit',
+      amount: amt,
+      currency: coin || 'USD',
+      status: 'completed',
+      tx_hash: ledger.txid,
+      plan_name: contract ? contract.planName : null,
+      notes: 'Approved via Admin Protocol'
+    })
+  }).catch(() => {});
+
+  // Mirror the contract and ledger entry into PLATFORM_STATE so the investor
+  // view (viewFor) and the admin console read the same settled record.
+  try {
+    await mutatePlatformState(cfg, (state) => {
+      if (!state.userInvestments || typeof state.userInvestments !== 'object') state.userInvestments = {};
+      if (!state.userTransactions || typeof state.userTransactions !== 'object') state.userTransactions = {};
+      const keys = [String(userId), String(userId).toLowerCase()];
+      if (userEmail) keys.push(String(userEmail).trim().toLowerCase());
+      if (contract) {
+        const existing = Array.isArray(state.userInvestments[userId]) ? state.userInvestments[userId].slice() : [];
+        const idx = existing.findIndex((inv) => inv && inv.id === contract.id);
+        if (idx !== -1) existing[idx] = Object.assign({}, existing[idx], contract);
+        else existing.unshift(contract);
+        keys.forEach((k) => { state.userInvestments[k] = existing; });
+      }
+      const curTxs = Array.isArray(state.userTransactions[userId]) ? state.userTransactions[userId] : [];
+      const ledgerKey = [ledger.txid, ledger.type, ledger.date].join('|');
+      const nextTxs = [ledger]
+        .concat(curTxs.filter((t) => [t && t.txid, t && t.type, t && t.date].join('|') !== ledgerKey))
+        .slice(0, 500);
+      keys.forEach((k) => { state.userTransactions[k] = nextTxs; });
+    }, fetchImpl);
+  } catch (e) {
+    console.warn('Settle mirror notice:', e);
   }
 
   if (depositId) {
@@ -271,7 +358,71 @@ async function approveDepositAction(cfg, body, fetchImpl = fetch) {
     }).catch(() => {});
   }
 
-  return { status: 200, body: { success: true, message: 'Deposit approved and balance credited' } };
+  return {
+    status: 200,
+    body: {
+      success: true,
+      message: 'Deposit approved and balance credited',
+      contract,
+      ledger,
+      balances: { balance: newPort, liquid_usd: newLiquid, profit_val: newProfit }
+    }
+  };
+}
+
+async function rejectDepositAction(cfg, body, fetchImpl = fetch) {
+  const { depositId, userId, userEmail, amount, fundingMethod, contractId, planName } = body || {};
+  const amt = Number(amount) || 0;
+
+  if (userId && amt && String(fundingMethod || '').toLowerCase() === 'balance') {
+    const pRes = await fetchImpl(`${cfg.url}/rest/v1/profiles?id=eq.${encodeURIComponent(userId)}&select=*`, {
+      headers: srvHeaders(cfg.serviceKey)
+    });
+    if (pRes.ok) {
+      const pData = await pRes.json();
+      const curr = (Array.isArray(pData) && pData[0]) || null;
+      if (curr) {
+        await fetchImpl(`${cfg.url}/rest/v1/profiles?id=eq.${encodeURIComponent(userId)}`, {
+          method: 'PATCH',
+          headers: srvHeaders(cfg.serviceKey),
+          body: JSON.stringify({
+            liquid_usd: (Number(curr.liquid_usd) || 0) + amt,
+            updated_at: new Date().toISOString()
+          })
+        }).catch(() => {});
+      }
+    }
+  }
+
+  if (userId) {
+    try {
+      await mutatePlatformState(cfg, (state) => {
+        if (!state.userInvestments || typeof state.userInvestments !== 'object') return;
+        const keys = [String(userId), String(userId).toLowerCase()];
+        if (userEmail) keys.push(String(userEmail).trim().toLowerCase());
+        const existing = Array.isArray(state.userInvestments[userId]) ? state.userInvestments[userId] : [];
+        const kept = existing.filter((inv) => {
+          if (!inv) return false;
+          if (contractId && inv.id === contractId) return false;
+          if (planName && inv.planName === planName && inv.status !== 'Active' && inv.status !== 'Compounding') return false;
+          return true;
+        });
+        keys.forEach((k) => { state.userInvestments[k] = kept; });
+      }, fetchImpl);
+    } catch (e) {
+      console.warn('Reject mirror notice:', e);
+    }
+  }
+
+  if (depositId) {
+    await fetchImpl(`${cfg.url}/rest/v1/pending_action_queue?id=eq.${encodeURIComponent(depositId)}`, {
+      method: 'PATCH',
+      headers: srvHeaders(cfg.serviceKey),
+      body: JSON.stringify({ status: 'Rejected', settled_at: new Date().toISOString() })
+    }).catch(() => {});
+  }
+
+  return { status: 200, body: { success: true, message: 'Deposit rejected' } };
 }
 
 async function approveWithdrawalAction(cfg, body, fetchImpl = fetch) {
@@ -412,6 +563,7 @@ export async function handleAdminUsers({
         return { status: 200, body: { success: true, state } };
       }
       if (action === 'approve_deposit') return await approveDepositAction(cfg, allowedBody, fetchImpl);
+      if (action === 'reject_deposit') return await rejectDepositAction(cfg, allowedBody, fetchImpl);
       if (action === 'approve_withdrawal') return await approveWithdrawalAction(cfg, allowedBody, fetchImpl);
       if (action === 'get_pending_queue') {
         const queue = await getUnifiedPendingQueue(cfg, fetchImpl);
