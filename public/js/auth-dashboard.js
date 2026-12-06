@@ -2499,10 +2499,20 @@ const portEl = document.getElementById('dashPortfolioVal');
         profitEl.innerText = `+$${u.profitVal.toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2})}`;
       }
 
-      // 3. Portfolio Total Readout (Principal + Live Accrued Yield)
+      // 3. Portfolio Total Readout. Aggregate over EVERY active contract, the same
+      // way the admin console does, so the two views cannot disagree.
+      const allActive = (u.activeInvestments || []).filter(function (i) {
+        return i && (i.status === 'Active' || i.status === 'Compounding');
+      });
+      const aggPrincipal = allActive.reduce(function (a, i) {
+        return a + (Number(String(i.amount).replace(/[^0-9.]/g, '')) || 0);
+      }, 0);
+      const aggProfit = allActive.reduce(function (a, i) {
+        return a + (Number(i.accruedProfit) || Number(i.dailyProfit) || 0);
+      }, 0);
       const portEl = document.getElementById('dashPortfolioVal');
       if (portEl) {
-        const totPort = Math.max(principal + liveProfit, (Number(u.portfolioVal) || 0));
+        const totPort = Math.max(aggPrincipal + aggProfit, (Number(u.portfolioVal) || 0));
         portEl.innerText = `$${totPort.toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2})}`;
       }
 
@@ -2513,7 +2523,7 @@ const portEl = document.getElementById('dashPortfolioVal');
       }
       const liquidSub = document.getElementById('dashLiquidSub') || (liquidEl ? liquidEl.nextElementSibling : null);
       if (liquidSub) {
-        const liveAvail = Math.max(Number(u.liquidUSD) || 0, liveProfit);
+        const liveAvail = Math.max(Number(u.liquidUSD) || 0, aggProfit);
         liquidSub.innerHTML = `Available to withdraw: <strong>$${liveAvail.toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2})}</strong> • Paid daily`;
       }
 
@@ -2528,7 +2538,7 @@ const portEl = document.getElementById('dashPortfolioVal');
           if (!fresh || fresh.id !== u.id || !fresh.activeInvestments || fresh.activeInvestments.length === 0) return;
           window.valterraAdmin.updateUser(fresh.id, {
             profitVal: fresh.profitVal,
-            portfolioVal: Math.max(principal + liveProfit, Number(fresh.portfolioVal) || 0),
+            portfolioVal: Math.max(aggPrincipal + aggProfit, Number(fresh.portfolioVal) || 0),
             activeInvestments: fresh.activeInvestments
           });
           if (window.valterraAdmin.setStoredUserInvestments) {

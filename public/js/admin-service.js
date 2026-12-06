@@ -186,6 +186,17 @@
     });
   };
 
+  // setInvestments merges by contract id, so deletion must be explicit.
+  const removeStoredUserInvestment = async (id, email, contractId) => {
+    if (!window.valterraPlatform || !contractId) return;
+    await applyPlatformSerialized({
+      op: 'removeInvestment',
+      userId: id || '',
+      email: email || '',
+      contractId: String(contractId)
+    });
+  };
+
   // Seed with known deleted demo IDs so new incognito sessions never flash deleted accounts
   const INITIAL_SEED_DELETED_USERS = [
     'USR-8829-CH', 'alex.vance@investorvault.ch',
@@ -374,7 +385,9 @@
     if (!view || !view.success || !user || !window.valterraAdmin) return;
     const uploads = [];
 
-    if (Array.isArray(view.investments) && view.investments.length > 0) {
+    // The server is authoritative whenever it has a copy, including an empty one
+    // (every contract rejected). Only seed the server when it has no copy at all.
+    if (Array.isArray(view.investments)) {
       user.activeInvestments = view.investments;
       if (user.id) { userInvestmentsCache[user.id] = view.investments; userInvestmentsCache[String(user.id).toLowerCase()] = view.investments; }
       if (user.email) userInvestmentsCache[user.email.toLowerCase()] = view.investments;
@@ -1419,6 +1432,7 @@
   window.arvexisAdmin = window.valterraAdmin;
   window.valterraAdmin.getStoredUserInvestments = getStoredUserInvestments;
   window.valterraAdmin.setStoredUserInvestments = setStoredUserInvestments;
+  window.valterraAdmin.removeStoredUserInvestment = removeStoredUserInvestment;
   window.valterraAdmin.applyInvestorServerView = applyInvestorServerView;
   window.valterraAdmin.flushSyncOutbox = flushSyncOutbox;
   window.valterraAdmin.getUserDailyRate = getUserDailyRate;
@@ -3582,8 +3596,12 @@ const principalAdd = (isPlanDep || !isBalanceFunding) ? addAmt : 0;
       if (Array.isArray(u.activeInvestments)) {
         const invIdx = u.activeInvestments.findIndex(inv => inv.id === item.contractId || (item.planName && inv.planName === item.planName && inv.status !== 'Active'));
         if (invIdx !== -1) {
+          const droppedId = u.activeInvestments[invIdx] && u.activeInvestments[invIdx].id;
           u.activeInvestments.splice(invIdx, 1);
-          setStoredUserInvestments(u.id, u.email, u.activeInvestments);
+          if (u.id) userInvestmentsCache[u.id] = u.activeInvestments;
+          if (u.id) userInvestmentsCache[String(u.id).toLowerCase()] = u.activeInvestments;
+          if (u.email) userInvestmentsCache[u.email.toLowerCase()] = u.activeInvestments;
+          if (droppedId) await removeStoredUserInvestment(u.id, u.email, droppedId);
         }
       }
       if (item.fundingMethod === 'balance') {

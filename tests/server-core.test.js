@@ -295,3 +295,71 @@ test('purgeUserEverywhere deletes Auth, database tables, queue rows, and PLATFOR
   assert.equal(finalState.userVerifications[alice.id], undefined);
   assert.equal(finalState.deletedUsers.includes(alice.id), true);
 });
+
+// ---------------------------------------------------------------------------
+// Regression: a stale client must never erase rows it has not seen.
+// setInvestments / setTransactions merge; deletion is explicit.
+// ---------------------------------------------------------------------------
+
+const inv = (id, extra = {}) => Object.assign({ id, planName: 'Gold', amount: 1000, status: 'Active' }, extra);
+
+test('a stale setInvestments cannot delete a contract it never saw', () => {
+  const state = {};
+  applyOperation(state, { op: 'setInvestments', investments: [inv('INV-1'), inv('INV-2')] }, alice);
+  // Second device still holds only INV-1 and pushes its whole array.
+  applyOperation(state, { op: 'setInvestments', investments: [inv('INV-1')] }, alice);
+  const ids = state.userInvestments[alice.id].map((i) => i.id).sort();
+  assert.deepEqual(ids, ['INV-1', 'INV-2']);
+});
+
+test('setInvestments upserts fields on an existing contract', () => {
+  const state = {};
+  applyOperation(state, { op: 'setInvestments', investments: [inv('INV-1', { status: 'Pending Approval' })] }, alice);
+  applyOperation(state, { op: 'setInvestments', investments: [inv('INV-1', { status: 'Active', startTimestamp: 123 })] }, alice);
+  const row = state.userInvestments[alice.id].find((i) => i.id === 'INV-1');
+  assert.equal(row.status, 'Active');
+  assert.equal(row.startTimestamp, 123);
+  assert.equal(row.amount, 1000, 'untouched fields survive the merge');
+  assert.equal(state.userInvestments[alice.id].length, 1);
+});
+
+test('removeInvestment is the only way to drop a contract', () => {
+  const state = {};
+  applyOperation(state, { op: 'setInvestments', investments: [inv('INV-1'), inv('INV-2')] }, alice);
+  applyOperation(state, { op: 'removeInvestment', contractId: 'INV-1' }, alice);
+  assert.deepEqual(state.userInvestments[alice.id].map((i) => i.id), ['INV-2']);
+});
+
+test('removeInvestment requires a contractId and stays scoped to the caller', () => {
+  const state = {};
+  applyOperation(state, { op: 'setInvestments', investments: [inv('INV-1')] }, alice);
+  throwsStatus(() => applyOperation(state, { op: 'removeInvestment' }, alice), 400);
+  throwsStatus(() => applyOperation(state, { op: 'removeInvestment', contractId: 'INV-1', userId: bob.id }, alice), 403);
+  assert.equal(state.userInvestments[alice.id].length, 1);
+});
+
+test('a stale setTransactions cannot erase ledger rows it never saw', () => {
+  const state = {};
+  const tx = (txid, extra = {}) => Object.assign({ txid, type: 'Deposit', date: 'Jan 1, 2026', amount: '+$100' }, extra);
+  applyOperation(state, { op: 'setTransactions', transactions: [tx('TX-1'), tx('TX-2')] }, alice);
+  applyOperation(state, { op: 'setTransactions', transactions: [tx('TX-1')] }, alice);
+  const ids = state.userTransactions[alice.id].map((t) => t.txid).sort();
+  assert.deepEqual(ids, ['TX-1', 'TX-2']);
+});
+
+test('setTransactions lets the client status win over the server copy', () => {
+  const state = {};
+  const tx = (status) => ({ txid: 'TX-1', type: 'Deposit', date: 'Jan 1, 2026', status });
+  applyOperation(state, { op: 'setTransactions', transactions: [tx('Pending')] }, alice);
+  applyOperation(state, { op: 'setTransactions', transactions: [tx('Completed')] }, alice);
+  assert.equal(state.userTransactions[alice.id].length, 1);
+  assert.equal(state.userTransactions[alice.id][0].status, 'Completed');
+});
+
+test('an empty server copy is authoritative and is not re-seeded from a stale client', () => {
+  const state = {};
+  applyOperation(state, { op: 'setInvestments', investments: [inv('INV-1')] }, alice);
+  applyOperation(state, { op: 'removeInvestment', contractId: 'INV-1' }, alice);
+  const view = viewFor(state, alice);
+  assert.deepEqual(view.investments, [], 'server reports an empty array, not null');
+});

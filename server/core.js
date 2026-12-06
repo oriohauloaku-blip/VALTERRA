@@ -431,7 +431,29 @@ export function applyOperation(state, op, caller) {
       assertSize(op.investments, 'investments');
       const keys = resolveUserKeys(op, caller);
       if (!state.userInvestments || typeof state.userInvestments !== 'object') state.userInvestments = {};
-      writeKeyed(state.userInvestments, keys, op.investments);
+      // Merge by contract id. A client that has not seen a contract (stale cache,
+      // second device, yield write-back) can never delete it. Removal is explicit
+      // via removeInvestment.
+      const curRaw = readKeyed(state.userInvestments, keys.userId, keys.email);
+      const cur = Array.isArray(curRaw) ? curRaw : [];
+      const byId = new Map();
+      cur.forEach((inv) => { if (inv && inv.id) byId.set(String(inv.id), inv); });
+      op.investments.forEach((inv) => {
+        if (!inv || typeof inv !== 'object' || !inv.id) return;
+        byId.set(String(inv.id), Object.assign({}, byId.get(String(inv.id)) || {}, inv));
+      });
+      writeKeyed(state.userInvestments, keys, Array.from(byId.values()).slice(0, MAX_INVESTMENTS));
+      return { ok: true };
+    }
+
+    case 'removeInvestment': {
+      const keys = resolveUserKeys(op, caller);
+      const contractId = op.contractId ? String(op.contractId) : '';
+      if (!contractId) throw new HttpError(400, 'contractId is required');
+      if (!state.userInvestments || typeof state.userInvestments !== 'object') return { ok: true };
+      const curRaw = readKeyed(state.userInvestments, keys.userId, keys.email);
+      if (!Array.isArray(curRaw)) return { ok: true };
+      writeKeyed(state.userInvestments, keys, curRaw.filter((inv) => !inv || String(inv.id) !== contractId));
       return { ok: true };
     }
 
@@ -455,9 +477,21 @@ export function applyOperation(state, op, caller) {
       }
       assertSize(op.transactions, 'transactions');
       const keys = resolveUserKeys(op, caller);
-      const ownerKey = keys.userId || keys.email;
       if (!state.userTransactions || typeof state.userTransactions !== 'object') state.userTransactions = {};
-      state.userTransactions[ownerKey] = op.transactions;
+      // Union by txKey, client rows first so a client's newer status wins.
+      // A stale client can never erase ledger rows it has not seen.
+      const curRaw = readKeyed(state.userTransactions, keys.userId, keys.email);
+      const cur = Array.isArray(curRaw) ? curRaw : [];
+      const seen = new Set();
+      const merged = [];
+      op.transactions.concat(cur).forEach((tx) => {
+        if (!tx || typeof tx !== 'object') return;
+        const k = txKey(tx);
+        if (seen.has(k)) return;
+        seen.add(k);
+        merged.push(tx);
+      });
+      writeKeyed(state.userTransactions, keys, merged.slice(0, MAX_TRANSACTIONS_PER_USER));
       return { ok: true };
     }
 
@@ -548,9 +582,7 @@ export function viewFor(state, caller) {
   const own = (r) => ownsRecord(caller, r);
   const investments = readKeyed(state.userInvestments, caller.id, caller.email);
   const verified = readKeyed(state.userVerifications, caller.id, caller.email);
-  const txs = state.userTransactions
-    ? state.userTransactions[caller.id] || state.userTransactions[caller.email]
-    : undefined;
+  const txs = readKeyed(state.userTransactions, caller.id, caller.email);
 
   return {
     role: 'investor',
