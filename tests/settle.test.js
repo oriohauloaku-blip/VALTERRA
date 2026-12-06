@@ -154,3 +154,55 @@ test('a non-admin cannot settle a deposit', async () => {
   assert.equal(res.status, 403);
   assert.equal(world.writes.length, 0);
 });
+
+test('a failed contract mirror aborts the settle instead of crediting a phantom', async () => {
+  const world = makeWorld(baseProfile(), { userInvestments: {}, userTransactions: {} });
+  const realFetch = world.fetch;
+  world.fetch = async (url, init = {}) => {
+    const u = String(url);
+    const method = (init.method || 'GET').toUpperCase();
+    if (u.includes('/rest/v1/system_wallets') && method === 'PATCH') {
+      return json({ message: 'blob write failed' }, 500);
+    }
+    return realFetch(url, init);
+  };
+
+  const res = await settle(world, {
+    action: 'approve_deposit', depositId: 'DEP-2', userId: USER_ID, userEmail: 'alice@example.com',
+    amount: 1000, planName: 'Bronze Plan (10% Daily)', dailyRate: 0.1, dailyProfit: 100,
+    coin: 'BTC', fundingMethod: 'crypto', isPlan: true, contractId: 'INV-9999-ACT',
+    txid: 'TX-2', txType: 'Plan Investment Approved', txDate: 'Dec 6, 2026'
+  });
+
+  assert.equal(res.status, 503, 'settle must fail loudly');
+  assert.equal(res.body.success, false);
+  assert.equal(world.profile.balance, 1000, 'no money moved');
+  assert.equal(world.writes.filter(w => w.table === 'profiles').length, 0, 'profile untouched');
+  assert.equal(world.writes.filter(w => w.table === 'queue').length, 0, 'deposit stays pending');
+});
+
+test('the contract is written to the blob before the profile is credited', async () => {
+  const world = makeWorld(baseProfile(), { userInvestments: {}, userTransactions: {} });
+  const order = [];
+  const realFetch = world.fetch;
+  world.fetch = async (url, init = {}) => {
+    const u = String(url);
+    const method = (init.method || 'GET').toUpperCase();
+    if (u.includes('/rest/v1/system_wallets') && method === 'PATCH') order.push('blob');
+    if (u.includes('/rest/v1/profiles') && method === 'PATCH') order.push('profile');
+    return realFetch(url, init);
+  };
+
+  const res = await settle(world, {
+    action: 'approve_deposit', depositId: 'DEP-3', userId: USER_ID, userEmail: 'alice@example.com',
+    amount: 500, planName: 'Bronze Plan (10% Daily)', dailyRate: 0.1, dailyProfit: 50,
+    coin: 'BTC', fundingMethod: 'crypto', isPlan: true, contractId: 'INV-7777-ACT',
+    txid: 'TX-3', txType: 'Plan Investment Approved', txDate: 'Dec 6, 2026'
+  });
+
+  assert.equal(res.status, 200);
+  assert.deepEqual(order, ['blob', 'profile'], 'contract lands before the credit');
+  const state = JSON.parse(world.blob.address);
+  assert.equal(state.userInvestments[USER_ID][0].id, 'INV-7777-ACT');
+  assert.equal(state.userTransactions[USER_ID][0].txid, 'TX-3');
+});

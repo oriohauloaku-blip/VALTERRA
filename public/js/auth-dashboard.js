@@ -1623,8 +1623,14 @@ const portEl = document.getElementById('dashPortfolioVal');
         investorState.user.email = sbRes.profile.email || email;
         investorState.user.tier = planTier;
         investorState.user.status = sbRes.profile.status === 'suspended' ? 'Suspended' : 'Active';
-        investorState.user.portfolioVal = bal;
-        investorState.user.liquidUSD = liq;
+        // Same aggregate the admin console and the accrual tick use, so the
+        // investor never sees a total that disagrees with their contracts.
+        const loginInvs = Array.isArray(platformView?.investments) ? platformView.investments : [];
+        const loginActive = loginInvs.filter(i => i && (i.status === 'Active' || i.status === 'Compounding'));
+        const loginPrincipal = loginActive.reduce((a, i) => a + (Number(String(i.amount).replace(/[^0-9.]/g, '')) || 0), 0);
+        const loginProfit = loginActive.reduce((a, i) => a + (Number(i.accruedProfit) || Number(i.dailyProfit) || 0), 0);
+        investorState.user.portfolioVal = Math.max(bal, loginPrincipal + loginProfit);
+        investorState.user.liquidUSD = Math.max(liq, loginProfit);
         investorState.user.profitVal = parseFloat(sbRes.profile.profit_val || 0);
         investorState.user.goldOz = goldVal;
         investorState.user.is_verified = isVer;
@@ -3099,7 +3105,6 @@ const portEl = document.getElementById('dashPortfolioVal');
         if (sessionStorage.getItem('valterra_session_active') !== 'true') return false;
         if (!window.isSupabaseConfigured || !window.isSupabaseConfigured() || !window.getSupabaseClient) return false;
         if (!window.valterraAdmin) return false;
-        if (window.isAdminAuthenticated ? window.isAdminAuthenticated() : (sessionStorage.getItem('valterra_admin_session') === 'true')) return false;
 
         const sb = window.getSupabaseClient();
         if (!sb) return false;

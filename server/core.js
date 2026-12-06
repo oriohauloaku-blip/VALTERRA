@@ -1129,6 +1129,76 @@ export async function purgeUserEverywhere(cfg, { id, email }, caller, fetchImpl 
 // /api/platform-state request handler (host independent)
 // --------------------------------------------------------------------------
 
+/**
+ * Recover contracts that exist in public.investments but are missing from the
+ * PLATFORM_STATE blob. The blob is the only thing the dashboards read, so a
+ * failed mirror used to make a settled contract invisible forever. This makes
+ * the table the durable record and the blob a cache.
+ */
+async function hydrateContractsFromTable(cfg, state, caller, fetchImpl) {
+  if (!state || typeof state !== 'object') return;
+  const filter = caller.isAdmin ? '' : `&user_id=eq.${encodeURIComponent(caller.id)}`;
+  let rows = [];
+  try {
+    const res = await fetchImpl(
+      `${cfg.url}/rest/v1/investments?select=*${filter}&order=started_at.desc&limit=1000`,
+      { headers: serviceHeaders(cfg) }
+    );
+    if (!res.ok) return;
+    const data = await res.json();
+    rows = Array.isArray(data) ? data : [];
+  } catch (e) {
+    return;
+  }
+  if (rows.length === 0) return;
+
+  if (!state.userInvestments || typeof state.userInvestments !== 'object') state.userInvestments = {};
+
+  const byOwner = new Map();
+  rows.forEach((row) => {
+    if (!row || !row.user_id) return;
+    if (!byOwner.has(row.user_id)) byOwner.set(row.user_id, []);
+    byOwner.get(row.user_id).push(row);
+  });
+
+  byOwner.forEach((ownerRows, ownerId) => {
+    const keys = [String(ownerId), String(ownerId).toLowerCase()];
+    const cur = readKeyed(state.userInvestments, ownerId, '');
+    const existing = Array.isArray(cur) ? cur.slice() : [];
+    const seen = new Set();
+    existing.forEach((inv) => {
+      if (!inv) return;
+      if (inv.id) seen.add(String(inv.id));
+      if (inv.txHash) seen.add(String(inv.txHash));
+    });
+    let added = false;
+    ownerRows.forEach((row) => {
+      const ref = row.contract_ref || row.tx_hash || String(row.id);
+      if (!ref || seen.has(String(ref))) return;
+      if (row.tx_hash && seen.has(String(row.tx_hash))) return;
+      const startedMs = Date.parse(row.started_at || row.created_at || '') || Date.now();
+      const st = String(row.status || '').toLowerCase();
+      existing.push({
+        id: String(ref),
+        planName: row.plan_name || 'Investment Plan',
+        amount: Number(row.amount ?? row.deposit_amount) || 0,
+        dailyRate: Number(row.daily_rate ?? row.daily_profit_rate) || 0.10,
+        dailyProfit: Number(row.daily_profit) || 0,
+        startDate: new Date(startedMs).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', hour: '2-digit', minute: '2-digit' }),
+        startTimestamp: startedMs,
+        status: st === 'active' ? 'Active' : (st === 'pending' ? 'Pending Approval' : (row.status || 'Active')),
+        accruedProfit: Number(row.accrued_profit) || 0,
+        totalEarned: Number(row.accrued_profit) || 0,
+        fundingMethod: row.funding_method || 'crypto',
+        txHash: row.tx_hash || ''
+      });
+      seen.add(String(ref));
+      added = true;
+    });
+    if (added) keys.forEach((k) => { state.userInvestments[k] = existing; });
+  });
+}
+
 export async function handlePlatformState({ method, authorization, body, env, fetchImpl = fetch }) {
   try {
     const m = String(method || '').toUpperCase();
@@ -1139,6 +1209,7 @@ export async function handlePlatformState({ method, authorization, body, env, fe
 
     if (m === 'GET') {
       const state = await readPlatformState(cfg, fetchImpl);
+      await hydrateContractsFromTable(cfg, state, caller, fetchImpl);
       return { status: 200, body: Object.assign({ success: true }, viewFor(state, caller)) };
     }
 

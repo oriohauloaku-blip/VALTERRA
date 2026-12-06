@@ -252,15 +252,6 @@ async function approveDepositAction(cfg, body, fetchImpl = fetch) {
     patch.selected_plan = planName || curr.selected_plan;
   }
 
-  const patchRes = await fetchImpl(`${cfg.url}/rest/v1/profiles?id=eq.${encodeURIComponent(userId)}`, {
-    method: 'PATCH',
-    headers: srvHeaders(cfg.serviceKey),
-    body: JSON.stringify(patch)
-  });
-  if (!patchRes.ok) {
-    return { status: patchRes.status, body: { success: false, error: await patchRes.text() } };
-  }
-
   const startedAt = new Date().toISOString();
   const contract = isPlanDep ? {
     id: contractId || ('INV-' + Math.floor(1000 + Math.random() * 9000) + '-ACT'),
@@ -278,26 +269,6 @@ async function approveDepositAction(cfg, body, fetchImpl = fetch) {
     txHash: txHash || ''
   } : null;
 
-  if (contract) {
-    await fetchImpl(`${cfg.url}/rest/v1/investments`, {
-      method: 'POST',
-      headers: srvHeaders(cfg.serviceKey, { Prefer: 'resolution=merge-duplicates' }),
-      body: JSON.stringify({
-        user_id: userId,
-        plan_name: contract.planName,
-        deposit_amount: amt,
-        amount: amt,
-        daily_profit_rate: rate,
-        daily_rate: rate,
-        daily_profit: profit,
-        status: 'active',
-        funding_method: contract.fundingMethod,
-        tx_hash: txHash || '',
-        started_at: startedAt
-      })
-    }).catch(() => {});
-  }
-
   const ledger = {
     date: txDate || new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', hour: '2-digit', minute: '2-digit' }),
     type: txType || (isPlanDep ? 'Plan Investment Approved' : 'Deposit Approved'),
@@ -307,6 +278,82 @@ async function approveDepositAction(cfg, body, fetchImpl = fetch) {
     txid: txid || txHash || ('TX-' + Math.floor(100000 + Math.random() * 900000)),
     status: 'Completed'
   };
+
+  // The contract must exist in PLATFORM_STATE before any money moves: that blob
+  // is the only thing the investor and admin dashboards read. If this write
+  // fails the settle fails, so a phantom contract can never be shown.
+  const ownerKeys = [String(userId), String(userId).toLowerCase()];
+  if (userEmail) ownerKeys.push(String(userEmail).trim().toLowerCase());
+  const readOwn = (map) => {
+    if (!map || typeof map !== 'object') return undefined;
+    for (const k of ownerKeys) { if (map[k] !== undefined) return map[k]; }
+    return undefined;
+  };
+
+  try {
+    await mutatePlatformState(cfg, (state) => {
+      if (!state.userInvestments || typeof state.userInvestments !== 'object') state.userInvestments = {};
+      if (!state.userTransactions || typeof state.userTransactions !== 'object') state.userTransactions = {};
+      if (contract) {
+        const cur = readOwn(state.userInvestments);
+        const existing = Array.isArray(cur) ? cur.slice() : [];
+        const idx = existing.findIndex((inv) => inv && inv.id === contract.id);
+        if (idx !== -1) existing[idx] = Object.assign({}, existing[idx], contract);
+        else existing.unshift(contract);
+        ownerKeys.forEach((k) => { state.userInvestments[k] = existing; });
+      }
+      const curTxs = readOwn(state.userTransactions);
+      const txs = Array.isArray(curTxs) ? curTxs : [];
+      const ledgerKey = [ledger.txid, ledger.type, ledger.date].join('|');
+      const nextTxs = [ledger]
+        .concat(txs.filter((t) => [t && t.txid, t && t.type, t && t.date].join('|') !== ledgerKey))
+        .slice(0, 500);
+      ownerKeys.forEach((k) => { state.userTransactions[k] = nextTxs; });
+    }, fetchImpl);
+  } catch (e) {
+    return { status: 503, body: { success: false, error: 'Could not record the contract; the deposit is still pending. Retry.' } };
+  }
+
+  const patchRes = await fetchImpl(`${cfg.url}/rest/v1/profiles?id=eq.${encodeURIComponent(userId)}`, {
+    method: 'PATCH',
+    headers: srvHeaders(cfg.serviceKey),
+    body: JSON.stringify(patch)
+  });
+  if (!patchRes.ok) {
+    // Undo the contract so the dashboards never show an uncredited plan.
+    if (contract) {
+      try {
+        await mutatePlatformState(cfg, (state) => {
+          const cur = readOwn(state.userInvestments);
+          if (!Array.isArray(cur)) return;
+          const kept = cur.filter((inv) => !inv || inv.id !== contract.id);
+          ownerKeys.forEach((k) => { state.userInvestments[k] = kept; });
+        }, fetchImpl);
+      } catch (e) {}
+    }
+    return { status: patchRes.status, body: { success: false, error: await patchRes.text() } };
+  }
+
+  if (contract) {
+    await fetchImpl(`${cfg.url}/rest/v1/investments`, {
+      method: 'POST',
+      headers: srvHeaders(cfg.serviceKey, { Prefer: 'resolution=merge-duplicates' }),
+      body: JSON.stringify({
+        user_id: userId,
+        contract_ref: contract.id,
+        plan_name: contract.planName,
+        deposit_amount: amt,
+        amount: amt,
+        daily_profit_rate: rate,
+        daily_rate: rate,
+        daily_profit: profit,
+        status: 'active',
+        funding_method: contract.fundingMethod,
+        tx_hash: txHash || contract.id,
+        started_at: startedAt
+      })
+    }).catch(() => {});
+  }
 
   await fetchImpl(`${cfg.url}/rest/v1/transactions`, {
     method: 'POST',
@@ -323,32 +370,6 @@ async function approveDepositAction(cfg, body, fetchImpl = fetch) {
       notes: 'Approved via Admin Protocol'
     })
   }).catch(() => {});
-
-  // Mirror the contract and ledger entry into PLATFORM_STATE so the investor
-  // view (viewFor) and the admin console read the same settled record.
-  try {
-    await mutatePlatformState(cfg, (state) => {
-      if (!state.userInvestments || typeof state.userInvestments !== 'object') state.userInvestments = {};
-      if (!state.userTransactions || typeof state.userTransactions !== 'object') state.userTransactions = {};
-      const keys = [String(userId), String(userId).toLowerCase()];
-      if (userEmail) keys.push(String(userEmail).trim().toLowerCase());
-      if (contract) {
-        const existing = Array.isArray(state.userInvestments[userId]) ? state.userInvestments[userId].slice() : [];
-        const idx = existing.findIndex((inv) => inv && inv.id === contract.id);
-        if (idx !== -1) existing[idx] = Object.assign({}, existing[idx], contract);
-        else existing.unshift(contract);
-        keys.forEach((k) => { state.userInvestments[k] = existing; });
-      }
-      const curTxs = Array.isArray(state.userTransactions[userId]) ? state.userTransactions[userId] : [];
-      const ledgerKey = [ledger.txid, ledger.type, ledger.date].join('|');
-      const nextTxs = [ledger]
-        .concat(curTxs.filter((t) => [t && t.txid, t && t.type, t && t.date].join('|') !== ledgerKey))
-        .slice(0, 500);
-      keys.forEach((k) => { state.userTransactions[k] = nextTxs; });
-    }, fetchImpl);
-  } catch (e) {
-    console.warn('Settle mirror notice:', e);
-  }
 
   if (depositId) {
     await fetchImpl(`${cfg.url}/rest/v1/pending_action_queue?id=eq.${encodeURIComponent(depositId)}`, {
@@ -400,7 +421,7 @@ async function rejectDepositAction(cfg, body, fetchImpl = fetch) {
         if (!state.userInvestments || typeof state.userInvestments !== 'object') return;
         const keys = [String(userId), String(userId).toLowerCase()];
         if (userEmail) keys.push(String(userEmail).trim().toLowerCase());
-        const existing = Array.isArray(state.userInvestments[userId]) ? state.userInvestments[userId] : [];
+        const existing = (() => { for (const k of keys) { if (Array.isArray(state.userInvestments[k])) return state.userInvestments[k]; } return []; })();
         const kept = existing.filter((inv) => {
           if (!inv) return false;
           if (contractId && inv.id === contractId) return false;
