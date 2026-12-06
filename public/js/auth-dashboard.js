@@ -1604,7 +1604,6 @@
         investorState.user.email = sbRes.profile.email || email;
         investorState.user.tier = planTier;
         investorState.user.status = sbRes.profile.status === 'suspended' ? 'Suspended' : 'Active';
-        investorState.user.portfolioVal = bal;
         investorState.user.liquidUSD = liq;
         investorState.user.profitVal = parseFloat(sbRes.profile.profit_val || 0);
         investorState.user.goldOz = goldVal;
@@ -1612,6 +1611,7 @@
         investorState.user.verification_status = verStat;
         const storedInvs = getUserActiveInvestments(investorState.user.id || email);
         investorState.user.activeInvestments = Array.isArray(storedInvs) ? storedInvs : [];
+        investorState.user.portfolioVal = investorPortfolioValue(bal, investorState.user.activeInvestments, investorState.user.profitVal);
         investorState.transactions = [];
       } else if (sbRes.user) {
         const meta = sbRes.user.user_metadata || {};
@@ -3047,6 +3047,18 @@
   const INVESTOR_REFRESH_MIN_GAP_MS = 4000;
   const INVESTOR_REFRESH_INTERVAL_MS = 30000;
 
+  // Assets = the larger of the stored balance and the contracts the investor
+  // actually holds (principal + accrued yield). The admin console already derives
+  // portfolio value this way; the investor view used the raw balance column, so an
+  // approved contract showed nothing until that column caught up.
+  const investorPortfolioValue = (balance, investments, profit) => {
+    const principal = (Array.isArray(investments) ? investments : []).reduce(
+      (acc, inv) => acc + (Number(inv && inv.amount) || 0),
+      0
+    );
+    return Math.max(Number(balance) || 0, principal + (Number(profit) || 0));
+  };
+
   window.refreshInvestorFromServer = function (opts) {
     const force = Boolean(opts && opts.force);
     if (investorRefreshInFlight) {
@@ -3114,7 +3126,11 @@
           country: profile.country || (user && user.country) || 'United States',
           tier: profile.selected_plan || profile.tier || (user && user.tier) || 'Standard Investor',
           referralCode: profile.referral_code || (user && user.referralCode) || '',
-          portfolioVal: bal,
+          portfolioVal: investorPortfolioValue(
+            bal,
+            (view && Array.isArray(view.investments)) ? view.investments : (user && user.activeInvestments),
+            prof
+          ),
           liquidUSD: liq,
           profitVal: prof,
           goldOz,

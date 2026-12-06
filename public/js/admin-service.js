@@ -102,6 +102,19 @@
     } catch (e) {}
   };
 
+  // Daily rate for a plan name. One definition, used by approval and by the
+  // completed-deposit repair, so a rebuilt contract earns what approval would.
+  const planDailyRate = (planName) => {
+    const lower = String(planName || '').toLowerCase();
+    if (lower.includes('silver')) return 0.15;
+    if (lower.includes('gold') && (lower.includes('plan') || lower.includes('18%'))) return 0.18;
+    if (lower.includes('diamond')) return 0.20;
+    if (lower.includes('btc') || lower.includes('bitcoin')) return 0.14;
+    if (lower.includes('eth') || lower.includes('ethereum')) return 0.12;
+    if (lower.includes('bullion')) return 0.08;
+    return 0.10;
+  };
+
   const getUserDailyRate = (u) => {
     if (!u) return 0.10;
     const investments = (Array.isArray(u.activeInvestments) && u.activeInvestments.length > 0)
@@ -1417,6 +1430,9 @@
   window.arvexisAdmin = window.valterraAdmin;
   window.valterraAdmin.getStoredUserInvestments = getStoredUserInvestments;
   window.valterraAdmin.setStoredUserInvestments = setStoredUserInvestments;
+  // Exposed so a settled-but-uncredited deposit can be repaired on demand, and so
+  // the repair can be exercised without a live Supabase session.
+  window.valterraAdmin.reconcileCompletedDeposits = reconcileCompletedDeposits;
   window.valterraAdmin.applyInvestorServerView = applyInvestorServerView;
   window.valterraAdmin.flushSyncOutbox = flushSyncOutbox;
   window.valterraAdmin.getUserDailyRate = getUserDailyRate;
@@ -1985,23 +2001,33 @@
   // One sync at a time. A request that arrives mid-sync (realtime event, poll,
   // tab switch) is not dropped: it schedules exactly one more run afterwards,
   // so the console always ends on data read after the latest change.
+  // A sync that finished moments ago is reused rather than re-run. Sign-in used
+  // to fire ten full syncs (six API round-trips each) because the login handler,
+  // the console view, the realtime subscription and the poller all asked for one
+  // at once; that is what made signing in take a minute.
+  const ADMIN_SYNC_COOLDOWN_MS = 12000;
   let adminSyncRunning = null;
-  let adminSyncAgain = false;
-  window.syncAdminFromSupabase = function() {
-    if (adminSyncRunning) {
-      adminSyncAgain = true;
-      return adminSyncRunning;
+  let adminSyncLastAt = 0;
+  let adminSyncLastPromise = Promise.resolve();
+  window.syncAdminFromSupabase = function(options) {
+    const force = Boolean(options && options.force);
+    // A caller that arrives mid-sync joins the run already in flight. It does not
+    // queue another one: the run reads the server after the change that triggered
+    // it, and the 10s poller picks up anything that landed later. Queueing a
+    // second run per caller is what turned one sign-in into eight full syncs.
+    if (adminSyncRunning) return adminSyncRunning;
+    if (!force && adminSyncLastAt && Date.now() - adminSyncLastAt < ADMIN_SYNC_COOLDOWN_MS) {
+      return adminSyncLastPromise;
     }
     adminSyncRunning = (async () => {
       try {
-        do {
-          adminSyncAgain = false;
-          await runAdminSync();
-        } while (adminSyncAgain);
+        await runAdminSync();
       } finally {
         adminSyncRunning = null;
+        adminSyncLastAt = Date.now();
       }
     })();
+    adminSyncLastPromise = adminSyncRunning;
     return adminSyncRunning;
   };
 
@@ -2075,12 +2101,20 @@
         return;
       }
 
-      // Check whether the signed-in Supabase account is a live admin in profiles (used for RLS fallback)
+      // Check whether the signed-in Supabase account is a live admin in profiles (used for RLS fallback).
+      // The wallet refresh is independent of it, so both go out together.
       let sbIsAdmin = false;
-      try {
-        const currentAdmin = window.sbGetCurrentUser ? await window.sbGetCurrentUser() : null;
-        sbIsAdmin = Boolean(currentAdmin && currentAdmin.profile && currentAdmin.profile.is_admin === true);
-      } catch (e) {}
+      const [, currentAdmin] = await Promise.all([
+        syncSystemWalletsFromSupabase(sb),
+        (async () => {
+          try {
+            return window.sbGetCurrentUser ? await window.sbGetCurrentUser() : null;
+          } catch (e) {
+            return null;
+          }
+        })()
+      ]);
+      sbIsAdmin = Boolean(currentAdmin && currentAdmin.profile && currentAdmin.profile.is_admin === true);
 
       // 0. Synchronize centralized persistent tombstone from Supabase database
       const serverState = await syncPlatformTombstoneFromSupabase(sbIsAdmin);
@@ -2102,35 +2136,40 @@
       let profiles = null;
       let profilesComplete = false;
       let authRejected = false;
-      try {
-        if (window.valterraApi) {
-          const res = await window.valterraApi('/api/admin-users', { method: 'GET', cache: 'no-store' });
-          if (res.ok) {
-            const body = await res.json();
-            if (body && Array.isArray(body.users)) {
-              profiles = body.users;
-              profilesComplete = true;
-            }
-          } else if (res.status === 401 || res.status === 403) {
-            if (sbIsAdmin) {
-              if (!warnedServerKeyMismatch) {
-                warnedServerKeyMismatch = true;
-                console.warn('[Admin Sync] Serverless /api/admin-users returned', res.status, 'for a Supabase admin — verify SUPABASE_SERVICE_ROLE_KEY matches this Supabase project. Falling back to direct Supabase RLS.');
-                if (window.showToast) {
-                  window.showToast('Server API key mismatch detected (check SUPABASE_SERVICE_ROLE_KEY in env vars); reading live database via admin session.', 'warning');
-                }
+      // The profile list and the pending queue are separate reads; fetch them together.
+      const profilesPromise = (async () => {
+        try {
+          if (window.valterraApi) {
+            const res = await window.valterraApi('/api/admin-users', { method: 'GET', cache: 'no-store' });
+            if (res.ok) {
+              const body = await res.json();
+              if (body && Array.isArray(body.users)) {
+                profiles = body.users;
+                profilesComplete = true;
               }
-            } else {
-              authRejected = true;
+            } else if (res.status === 401 || res.status === 403) {
+              if (sbIsAdmin) {
+                if (!warnedServerKeyMismatch) {
+                  warnedServerKeyMismatch = true;
+                  console.warn('[Admin Sync] Serverless /api/admin-users returned', res.status, 'for a Supabase admin — verify SUPABASE_SERVICE_ROLE_KEY matches this Supabase project. Falling back to direct Supabase RLS.');
+                  if (window.showToast) {
+                    window.showToast('Server API key mismatch detected (check SUPABASE_SERVICE_ROLE_KEY in env vars); reading live database via admin session.', 'warning');
+                  }
+                }
+              } else {
+                authRejected = true;
+              }
             }
           }
-        }
-      } catch (e) {}
+        } catch (e) {}
+      })();
 
       // 1b. Synchronize dedicated Pending Action Queue table (non-authoritative backfill)
-      if (!authRejected && window.valterraAdmin && window.valterraAdmin.syncPendingQueueFromSupabase) {
-        await window.valterraAdmin.syncPendingQueueFromSupabase();
-      }
+      const queuePromise = (window.valterraAdmin && window.valterraAdmin.syncPendingQueueFromSupabase)
+        ? window.valterraAdmin.syncPendingQueueFromSupabase().catch(() => {})
+        : Promise.resolve();
+
+      await Promise.all([profilesPromise, queuePromise]);
 
 
       if (!profiles && !authRejected && sb) {
@@ -2297,8 +2336,11 @@
         reconcilePendingPlanInvestments();
       }
 
-      // 2. Fetch live system wallets from Supabase (server always wins)
-      await syncSystemWalletsFromSupabase(sb);
+      // Rebuild contracts for deposits the desk already settled but never credited
+      if (typeof reconcileCompletedDeposits === 'function') {
+        reconcileCompletedDeposits();
+      }
+
     } catch (err) {
       console.warn('Sync Admin from Supabase Error:', err);
     }
@@ -2457,6 +2499,97 @@
       }
     }
   };
+
+  // A deposit marked Completed means the desk accepted the money, so the investor
+  // must own the contract and the principal. Approvals made before the investment
+  // write existed left Completed deposits with no matching contract, which is why
+  // the console showed $0 under custody and the investor dashboard showed no
+  // assets. This rebuilds the missing contracts from the deposits themselves.
+  // Idempotent: it keys on the deposit's contractId, so a second run writes nothing.
+  function reconcileCompletedDeposits() {
+    if (!window.valterraAdmin) return;
+    const completed = window.valterraAdmin.getAllDeposits().filter(
+      d => d && String(d.status || '').toLowerCase() === 'completed' && d.contractId
+    );
+    if (completed.length === 0) return;
+
+    const byUser = new Map();
+    completed.forEach(d => {
+      const key = d.userId || (d.userEmail ? String(d.userEmail).toLowerCase() : '');
+      if (!key) return;
+      if (!byUser.has(key)) byUser.set(key, []);
+      byUser.get(key).push(d);
+    });
+
+    byUser.forEach((deps, key) => {
+      const u = window.valterraAdmin.getUserById(key) ||
+        window.valterraAdmin.getAllUsers().find(x => x.email && String(x.email).toLowerCase() === key);
+      if (!u) return;
+
+      const investments = Array.isArray(u.activeInvestments) ? u.activeInvestments.slice() : [];
+      let changed = false;
+
+      deps.forEach(d => {
+        const contractId = d.contractId;
+        const amount = Number(d.usdAmount) || 0;
+        if (!contractId || amount <= 0) return;
+        const planName = d.planName || u.tier || 'Bronze Plan (10% Daily)';
+        const rate = planDailyRate(planName);
+        const dailyProfit = Number((amount * rate).toFixed(2));
+        const idx = investments.findIndex(inv => inv && inv.id === contractId);
+        if (idx === -1) {
+          investments.unshift({
+            id: contractId,
+            planName,
+            amount,
+            dailyRate: rate,
+            dailyProfit,
+            startDate: d.date || new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }),
+            startTimestamp: Date.now(),
+            status: 'Active',
+            accruedProfit: dailyProfit,
+            totalEarned: dailyProfit,
+            fundingMethod: d.fundingMethod || 'crypto',
+            coin: d.coin || 'BTC',
+            txHash: d.txHash || ''
+          });
+          changed = true;
+        } else {
+          // Only a contract still waiting on the desk is promoted. A matured or
+          // closed contract stays closed even though its deposit reads Completed.
+          const st = String(investments[idx].status || '').toLowerCase();
+          const awaitingDesk = st === '' || st === 'pending' || st === 'pending approval' || st === 'pending verification';
+          if (awaitingDesk) {
+            investments[idx].status = 'Active';
+            investments[idx].startTimestamp = investments[idx].startTimestamp || Date.now();
+            changed = true;
+          }
+        }
+      });
+
+      if (!changed) return;
+
+      const principal = investments.reduce((acc, inv) => acc + (Number(inv && inv.amount) || 0), 0);
+      const profit = getUserDistributedProfit({
+        id: u.id,
+        email: u.email,
+        tier: u.tier,
+        profitVal: u.profitVal,
+        activeInvestments: investments
+      });
+      const portfolioVal = Math.max(Number(u.portfolioVal) || 0, principal + profit);
+
+      u.activeInvestments = investments;
+      u.profitVal = Math.max(Number(u.profitVal) || 0, profit);
+      u.portfolioVal = portfolioVal;
+      setStoredUserInvestments(u.id, u.email, investments);
+      window.valterraAdmin.updateUser(u.id, {
+        activeInvestments: investments,
+        profitVal: u.profitVal,
+        portfolioVal
+      });
+    });
+  }
 
   // Ensure every Pending Approval plan investment has a corresponding Pending Action Queue item
   function reconcilePendingPlanInvestments() {
@@ -3348,15 +3481,8 @@
       const isBalanceFunding = (item.fundingMethod === 'balance');
       const isPlanDep = Boolean(item.planName || (item.id && item.id.includes('PLAN')) || (item.id && item.id.includes('ALLOC')) || item.contractId || (addAmt >= 500 && (!u.activeInvestments || u.activeInvestments.length === 0)));
       
-      let rate = 0.10;
       const planName = item.planName || u.tier || 'Bronze Plan (10% Daily)';
-      const lower = planName.toLowerCase();
-      if (lower.includes('silver')) rate = 0.15;
-      else if (lower.includes('gold') && (lower.includes('plan') || lower.includes('18%'))) rate = 0.18;
-      else if (lower.includes('diamond')) rate = 0.20;
-      else if (lower.includes('btc') || lower.includes('bitcoin')) rate = 0.14;
-      else if (lower.includes('eth') || lower.includes('ethereum')) rate = 0.12;
-      else if (lower.includes('bullion')) rate = 0.08;
+      const rate = planDailyRate(planName);
 
       const dailyProfit = Number((addAmt * rate).toFixed(2));
 
