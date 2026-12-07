@@ -1604,6 +1604,12 @@ const portEl = document.getElementById('dashPortfolioVal');
         }
         return false;
       }
+      // Pull the investor's server view BEFORE building the login state: the
+      // aggregate below needs the contracts, and a new user's contracts exist
+      // only on the server (nothing in this browser's cache yet).
+      if (window.valterraPlatform) {
+        platformView = await window.valterraPlatform.get().catch(() => null);
+      }
       if (sbRes.profile) {
         if (sbRes.profile.is_admin || cleanEmail === 'info@valterracapitals.com') {
           const activeAdmin = {
@@ -1649,7 +1655,10 @@ const portEl = document.getElementById('dashPortfolioVal');
         investorState.user.goldOz = goldVal;
         investorState.user.is_verified = isVer;
         investorState.user.verification_status = verStat;
-        const storedInvs = getUserActiveInvestments(investorState.user.id || email);
+        // Server contracts win: a brand-new user has none in this browser yet.
+        const storedInvs = Array.isArray(platformView?.investments)
+          ? platformView.investments
+          : getUserActiveInvestments(investorState.user.id || email);
         investorState.user.activeInvestments = Array.isArray(storedInvs) ? storedInvs : [];
         investorState.transactions = [];
       } else if (sbRes.user) {
@@ -1659,14 +1668,14 @@ const portEl = document.getElementById('dashPortfolioVal');
         investorState.user.name = meta.full_name || meta.name || email.split('@')[0];
         investorState.user.tier = meta.selected_plan || meta.tier || 'Standard Investor';
         investorState.user.status = 'Active';
-        const storedInvs = getUserActiveInvestments(investorState.user.id || email);
+        // Server contracts win: a brand-new user has none in this browser yet.
+        const storedInvs = Array.isArray(platformView?.investments)
+          ? platformView.investments
+          : getUserActiveInvestments(investorState.user.id || email);
         investorState.user.activeInvestments = Array.isArray(storedInvs) ? storedInvs : [];
         investorState.transactions = [];
       }
 
-      if (window.valterraPlatform) {
-        platformView = await window.valterraPlatform.get();
-      }
     }
 
     // Determine verification status strictly from live Supabase sources (auth provider, profiles, metadata, PLATFORM_STATE)
