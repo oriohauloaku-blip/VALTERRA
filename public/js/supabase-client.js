@@ -256,6 +256,27 @@
   };
 
   /**
+   * Re-send the Supabase confirmation email for an unconfirmed signup.
+   * Returns { success, error } so callers can report the real outcome instead of
+   * claiming an email was dispatched when nothing was sent.
+   */
+  window.sbResendConfirmation = async function (email) {
+    const sb = getClient();
+    if (!sb) return { success: false, error: 'Supabase credentials required.' };
+    if (!email) return { success: false, error: 'No email address to send to.' };
+
+    try {
+      const { error } = await sb.auth.resend({ type: 'signup', email });
+      if (error) throw error;
+      return { success: true };
+    } catch (err) {
+      const msg = err && err.message ? err.message : 'Could not send the confirmation email.';
+      console.warn('Supabase resend confirmation notice:', msg);
+      return { success: false, error: msg };
+    }
+  };
+
+  /**
    * Log in existing investor via Supabase Auth
    */
   window.sbSignIn = async function (email, password) {

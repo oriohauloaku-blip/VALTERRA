@@ -1163,6 +1163,34 @@ const portEl = document.getElementById('dashPortfolioVal');
     window.completeRegistration();
   };
 
+  // The Complete Registration button must always acknowledge the click: show a
+  // spinner while the async work runs, and surface any thrown error as a toast
+  // instead of leaving the form looking dead.
+  const __completeRegistrationImpl = window.completeRegistration;
+  window.completeRegistration = async function() {
+    const btn = document.querySelector('#kycPanel2 button[type="submit"]');
+    const oldHtml = btn ? btn.innerHTML : '';
+    if (btn) {
+      btn.disabled = true;
+      btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Creating Account...';
+    }
+    try {
+      return await __completeRegistrationImpl.apply(this, arguments);
+    } catch (err) {
+      console.error('Registration failed:', err);
+      window.showToast(
+        'Registration could not complete: ' + ((err && err.message) || 'unexpected error') + '. Please try again.',
+        'error'
+      );
+      return false;
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.innerHTML = oldHtml;
+      }
+    }
+  };
+
   // OTP Input Jump
   window.handleOtpInput = function(el, index) {
     el.value = el.value.replace(/[^0-9]/g, '');
@@ -1416,6 +1444,21 @@ const portEl = document.getElementById('dashPortfolioVal');
     if (!email) {
       window.showToast('No registered email found. Please sign up or log in.', 'error');
       window.navigateTo('signup');
+      return;
+    }
+
+    if (window.sbResendConfirmation) {
+      window.showToast('Sending a new confirmation email...', 'info');
+      window.sbResendConfirmation(email).then((res) => {
+        if (res && res.success) {
+          window.showToast(`📧 New confirmation link sent to ${email}. Please check your inbox and spam folder.`, 'success');
+        } else {
+          window.showToast(
+            `Could not send the confirmation email: ${(res && res.error) || 'unknown error'}. Please try again in a minute.`,
+            'error'
+          );
+        }
+      });
       return;
     }
 
