@@ -3553,6 +3553,10 @@ const principalAdd = (isPlanDep || !isBalanceFunding) ? addAmt : 0;
     window.valterraAdmin.saveDeposits(list);
     await pushPendingTransactionsToSupabase('deposit', item);
 
+    // Tell the investor's tab (same browser) to pull the credited balance and
+    // the new contract, so TOTAL ACCOUNT VALUE and the daily-earnings count-up
+    // start now rather than on the next 30s poll.
+    if (window.valterraBroadcast) window.valterraBroadcast('balance_updated', { id: u.id, email: u.email || '' });
     if (window.valterraBroadcast) window.valterraBroadcast('action_queue_updated');
 
     window.showToast(`✅ Investment deposit ${depId} ($${Number(item.usdAmount || 0).toLocaleString(undefined, {minimumFractionDigits:2})}) approved! Live yield activated.`, 'success');

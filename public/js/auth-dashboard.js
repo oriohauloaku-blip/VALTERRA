@@ -339,7 +339,21 @@
       }
       return sum;
     }, 0);
-    const displayTotal = (Number(u.portfolioVal) || 0) + pendingPrincipal;
+    // TOTAL ACCOUNT VALUE = what the investor put in plus what it has earned.
+    // The profile balance is the server's number, but a settle can land in the
+    // contract blob a moment before the profile PATCH is visible to this tab,
+    // so never show less than the live contracts are worth.
+    const activeContracts = (Array.isArray(u.activeInvestments) ? u.activeInvestments : []).filter(function (inv) {
+      var st = String((inv && inv.status) || '');
+      return st === 'Active' || st === 'Compounding';
+    });
+    const activePrincipal = activeContracts.reduce(function (sum, inv) {
+      return sum + (Number(String(inv.amount).replace(/[^0-9.]/g, '')) || 0);
+    }, 0);
+    const activeProfit = activeContracts.reduce(function (sum, inv) {
+      return sum + (Number(inv.accruedProfit) || Number(inv.dailyProfit) || 0);
+    }, 0);
+    const displayTotal = Math.max(Number(u.portfolioVal) || 0, activePrincipal + activeProfit) + pendingPrincipal;
 const portEl = document.getElementById('dashPortfolioVal');
     if (portEl) portEl.innerText = '$' + displayTotal.toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2});
 
@@ -2464,9 +2478,13 @@ const portEl = document.getElementById('dashPortfolioVal');
         if (window.liveYieldInterval) clearInterval(window.liveYieldInterval);
         return;
       }
+      // A contract hydrated from the server may carry only a date string. Never
+      // abort the count-up for that: anchor it to the contract's start (or now)
+      // so the daily earnings always tick once the plan is Active.
       if (!activeInv.startTimestamp) {
-        if (window.liveYieldInterval) clearInterval(window.liveYieldInterval);
-        return;
+        const started = activeInv.started_at || activeInv.startDate;
+        const parsed = started ? Date.parse(started) : NaN;
+        activeInv.startTimestamp = Number.isFinite(parsed) ? parsed : Date.now();
       }
 
       const principal = Number(String(activeInv.amount).replace(/[^0-9.]/g, '')) || 0;
@@ -3046,6 +3064,11 @@ const portEl = document.getElementById('dashPortfolioVal');
 
         if (msg.type === 'account_deleted') {
           window.terminateDeletedSession('This account was closed by administration. Session terminated.');
+        } else if (msg.type === 'balance_updated') {
+          // The admin settled a deposit in another tab of this browser: pull the
+          // credited balance and the new contract so TOTAL and the daily-earnings
+          // count-up start immediately instead of waiting for the 30s poll.
+          if (window.refreshInvestorFromServer) window.refreshInvestorFromServer({ force: true });
         } else if (msg.type === 'account_status') {
           investorState.user.status = data.status;
           window.syncActiveInvestorState();
@@ -3079,7 +3102,10 @@ const portEl = document.getElementById('dashPortfolioVal');
   let investorRefreshQueued = null;
   let investorLastRefreshAt = 0;
   const INVESTOR_REFRESH_MIN_GAP_MS = 4000;
-  const INVESTOR_REFRESH_INTERVAL_MS = 30000;
+  // Realtime is the fast path; this poll is the guarantee. 10s keeps a settle
+  // reflected on the investor's balance without a manual refresh even when the
+  // Realtime channel is down or the tab was backgrounded.
+  const INVESTOR_REFRESH_INTERVAL_MS = 10000;
 
   window.refreshInvestorFromServer = function (opts) {
     const force = Boolean(opts && opts.force);
