@@ -176,6 +176,11 @@
   };
 
   // Sync state with Admin active user
+  // live-sync.js calls this by name; the real renderer is defined further down this file.
+  window.renderTransactionsTable = function() {
+    if (window.renderFullTxTable) window.renderFullTxTable(investorState.transactions);
+  };
+
   window.syncActiveInvestorState = function() {
     let adminUser = null;
     if (window.valterraAdmin && window.valterraAdmin.getActiveUser) {
@@ -325,11 +330,35 @@
     }
 
     // Balances
-    const portEl = document.getElementById('dashPortfolioVal');
-    if (portEl) portEl.innerText = '$' + (Number(u.portfolioVal) || 0).toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2});
+        // Balances (include contracts awaiting desk approval so TOTAL never reads $0 after invest)
+    const pendingPrincipal = (Array.isArray(u.activeInvestments) ? u.activeInvestments : []).reduce(function (sum, inv) {
+      var st = String((inv && inv.status) || '');
+      if (st === 'Pending Approval' || st === 'Pending' || st === 'Pending Verification') {
+        var pa = Number(String(inv.amount).replace(/[^0-9.]/g, '')) || Number(inv.amount) || 0;
+        return sum + pa;
+      }
+      return sum;
+    }, 0);
+    // TOTAL ACCOUNT VALUE = what the investor put in plus what it has earned.
+    // The profile balance is the server's number, but a settle can land in the
+    // contract blob a moment before the profile PATCH is visible to this tab,
+    // so never show less than the live contracts are worth.
+    const activeContracts = (Array.isArray(u.activeInvestments) ? u.activeInvestments : []).filter(function (inv) {
+      var st = String((inv && inv.status) || '');
+      return st === 'Active' || st === 'Compounding';
+    });
+    const activePrincipal = activeContracts.reduce(function (sum, inv) {
+      return sum + (Number(String(inv.amount).replace(/[^0-9.]/g, '')) || 0);
+    }, 0);
+    const activeProfit = activeContracts.reduce(function (sum, inv) {
+      return sum + (Number(inv.accruedProfit) || Number(inv.dailyProfit) || 0);
+    }, 0);
+    const displayTotal = Math.max(Number(u.portfolioVal) || 0, activePrincipal + activeProfit) + pendingPrincipal;
+const portEl = document.getElementById('dashPortfolioVal');
+    if (portEl) portEl.innerText = '$' + displayTotal.toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2});
 
     const metricTotalEl = document.getElementById('metricTotalVal');
-    if (metricTotalEl) metricTotalEl.innerText = '$' + (Number(u.portfolioVal) || 0).toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2});
+    if (metricTotalEl) metricTotalEl.innerText = '$' + displayTotal.toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2});
 
     const profitEl = document.getElementById('dashProfitVal');
     if (profitEl) profitEl.innerText = '+$' + (Number(u.profitVal) || 0).toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2});
@@ -341,7 +370,8 @@
     if (goldEl) goldEl.innerText = (Number(u.goldOz) || 0).toFixed(2) + ' oz';
 
     // Active Investment Overview Bar Elements
-    const activeInv = (u.activeInvestments && u.activeInvestments.length > 0) ? u.activeInvestments[0] : null;
+    const invListForBar = Array.isArray(u.activeInvestments) ? u.activeInvestments : [];
+    const activeInv = invListForBar.find(function (i) { return i && (i.status === 'Active' || i.status === 'Compounding'); }) || invListForBar[0] || null;
     const invNameEl = document.getElementById('dashActiveInvestmentName');
     const invAmtEl = document.getElementById('dashActiveInvestmentAmount');
     const invProfitEl = document.getElementById('dashActiveInvestmentDailyProfit');
@@ -1549,19 +1579,22 @@
       return false;
     }
 
-    // Generate & Validate reCAPTCHA v3 bot protection (non-blocking if script/network unavailable)
-    const recaptcha = await window.verifyRecaptchaAction(
+    // Run reCAPTCHA + Supabase sign-in in parallel so the bot check never blocks auth.
+    const recaptchaPromise = window.verifyRecaptchaAction(
       'login',
       '⛔ Automated bot login blocked by Google reCAPTCHA.'
     );
+    const signInPromise = (window.isSupabaseConfigured && window.isSupabaseConfigured())
+      ? window.sbSignIn(email, password)
+      : Promise.resolve(null);
+    const recaptcha = await recaptchaPromise;
     if (recaptcha.blocked) return false;
 
     // Supabase Backend Sign In (live source of truth)
-    let sbRes = null;
+    let sbRes = await signInPromise;
     let platformView = null;
     let matchedUser = null;
-    if (window.isSupabaseConfigured && window.isSupabaseConfigured()) {
-      sbRes = await window.sbSignIn(email, password);
+    if (sbRes) {
       if (!sbRes.success && !sbRes.mock) {
         const errMsg = sbRes.error || 'Invalid email or password';
         if (/email not confirmed/i.test(errMsg)) {
@@ -1570,6 +1603,12 @@
           window.showToast('Login Failed: ' + errMsg, 'error');
         }
         return false;
+      }
+      // Pull the investor's server view BEFORE building the login state: the
+      // aggregate below needs the contracts, and a new user's contracts exist
+      // only on the server (nothing in this browser's cache yet).
+      if (window.valterraPlatform) {
+        platformView = await window.valterraPlatform.get().catch(() => null);
       }
       if (sbRes.profile) {
         if (sbRes.profile.is_admin || cleanEmail === 'info@valterracapitals.com') {
@@ -1604,12 +1643,22 @@
         investorState.user.email = sbRes.profile.email || email;
         investorState.user.tier = planTier;
         investorState.user.status = sbRes.profile.status === 'suspended' ? 'Suspended' : 'Active';
-        investorState.user.liquidUSD = liq;
+        // Same aggregate the admin console and the accrual tick use, so the
+        // investor never sees a total that disagrees with their contracts.
+        const loginInvs = Array.isArray(platformView?.investments) ? platformView.investments : [];
+        const loginActive = loginInvs.filter(i => i && (i.status === 'Active' || i.status === 'Compounding'));
+        const loginPrincipal = loginActive.reduce((a, i) => a + (Number(String(i.amount).replace(/[^0-9.]/g, '')) || 0), 0);
+        const loginProfit = loginActive.reduce((a, i) => a + (Number(i.accruedProfit) || Number(i.dailyProfit) || 0), 0);
+        investorState.user.portfolioVal = Math.max(bal, loginPrincipal + loginProfit);
+        investorState.user.liquidUSD = Math.max(liq, loginProfit);
         investorState.user.profitVal = parseFloat(sbRes.profile.profit_val || 0);
         investorState.user.goldOz = goldVal;
         investorState.user.is_verified = isVer;
         investorState.user.verification_status = verStat;
-        const storedInvs = getUserActiveInvestments(investorState.user.id || email);
+        // Server contracts win: a brand-new user has none in this browser yet.
+        const storedInvs = Array.isArray(platformView?.investments)
+          ? platformView.investments
+          : getUserActiveInvestments(investorState.user.id || email);
         investorState.user.activeInvestments = Array.isArray(storedInvs) ? storedInvs : [];
         investorState.user.portfolioVal = investorPortfolioValue(bal, investorState.user.activeInvestments, investorState.user.profitVal);
         investorState.transactions = [];
@@ -1620,14 +1669,14 @@
         investorState.user.name = meta.full_name || meta.name || email.split('@')[0];
         investorState.user.tier = meta.selected_plan || meta.tier || 'Standard Investor';
         investorState.user.status = 'Active';
-        const storedInvs = getUserActiveInvestments(investorState.user.id || email);
+        // Server contracts win: a brand-new user has none in this browser yet.
+        const storedInvs = Array.isArray(platformView?.investments)
+          ? platformView.investments
+          : getUserActiveInvestments(investorState.user.id || email);
         investorState.user.activeInvestments = Array.isArray(storedInvs) ? storedInvs : [];
         investorState.transactions = [];
       }
 
-      if (window.valterraPlatform) {
-        platformView = await window.valterraPlatform.get();
-      }
     }
 
     // Determine verification status strictly from live Supabase sources (auth provider, profiles, metadata, PLATFORM_STATE)
@@ -1724,7 +1773,9 @@
     const displayName = matchedUser?.name || investorState.user.name || 'Investor';
     window.showToast(`Welcome back, ${displayName}. Vault unlocked.`, 'success');
 
-    const serverSyncPromise = window.refreshInvestorFromServer
+    // Profile + platform view above are already fresh from this login, so only
+    // re-sync when a pending investment needs server state first.
+    const serverSyncPromise = (window.pendingInvestment && window.refreshInvestorFromServer)
       ? window.refreshInvestorFromServer({ force: true }).catch(() => false)
       : Promise.resolve(false);
 
@@ -2431,15 +2482,19 @@
         if (window.liveYieldInterval) clearInterval(window.liveYieldInterval);
         return;
       }
-      const activeInv = u.activeInvestments[0];
+      const activeInv = (u.activeInvestments || []).find(function (i) { return i && (i.status === 'Active' || i.status === 'Compounding'); }) || u.activeInvestments[0];
       // STRICT VERIFICATION: Live yield ONLY starts when the investment has been approved by admin!
       if (!activeInv || (activeInv.status !== 'Active' && activeInv.status !== 'Compounding')) {
         if (window.liveYieldInterval) clearInterval(window.liveYieldInterval);
         return;
       }
+      // A contract hydrated from the server may carry only a date string. Never
+      // abort the count-up for that: anchor it to the contract's start (or now)
+      // so the daily earnings always tick once the plan is Active.
       if (!activeInv.startTimestamp) {
-        if (window.liveYieldInterval) clearInterval(window.liveYieldInterval);
-        return;
+        const started = activeInv.started_at || activeInv.startDate;
+        const parsed = started ? Date.parse(started) : NaN;
+        activeInv.startTimestamp = Number.isFinite(parsed) ? parsed : Date.now();
       }
 
       const principal = Number(String(activeInv.amount).replace(/[^0-9.]/g, '')) || 0;
@@ -2478,10 +2533,20 @@
         profitEl.innerText = `+$${u.profitVal.toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2})}`;
       }
 
-      // 3. Portfolio Total Readout (Principal + Live Accrued Yield)
+      // 3. Portfolio Total Readout. Aggregate over EVERY active contract, the same
+      // way the admin console does, so the two views cannot disagree.
+      const allActive = (u.activeInvestments || []).filter(function (i) {
+        return i && (i.status === 'Active' || i.status === 'Compounding');
+      });
+      const aggPrincipal = allActive.reduce(function (a, i) {
+        return a + (Number(String(i.amount).replace(/[^0-9.]/g, '')) || 0);
+      }, 0);
+      const aggProfit = allActive.reduce(function (a, i) {
+        return a + (Number(i.accruedProfit) || Number(i.dailyProfit) || 0);
+      }, 0);
       const portEl = document.getElementById('dashPortfolioVal');
       if (portEl) {
-        const totPort = Math.max(principal + liveProfit, (Number(u.portfolioVal) || 0));
+        const totPort = Math.max(aggPrincipal + aggProfit, (Number(u.portfolioVal) || 0));
         portEl.innerText = `$${totPort.toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2})}`;
       }
 
@@ -2492,37 +2557,34 @@
       }
       const liquidSub = document.getElementById('dashLiquidSub') || (liquidEl ? liquidEl.nextElementSibling : null);
       if (liquidSub) {
-        const liveAvail = Math.max(Number(u.liquidUSD) || 0, liveProfit);
+        const liveAvail = Math.max(Number(u.liquidUSD) || 0, aggProfit);
         liquidSub.innerHTML = `Available to withdraw: <strong>$${liveAvail.toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2})}</strong> • Paid daily`;
       }
 
-      // 5. Periodically sync back to admin storage every 10 ticks (25 seconds)
+      // 5. Periodically sync back every 24 ticks (~60s); the 30s refresh loop pulls, so no forced pull here.
       if (!window._yieldTickCount) window._yieldTickCount = 0;
       window._yieldTickCount++;
-      if (window._yieldTickCount % 10 === 0 && window.valterraAdmin && window.valterraAdmin.updateUser && u.id) {
-        // Pull first, then write back, so this device never overwrites a newer
-        // change made on another device (or by the admin desk).
+      if (window._yieldTickCount % 24 === 0 && window.valterraAdmin && window.valterraAdmin.updateUser && u.id) {
+        // Local-only write-back; the 30s refresh loop already pulls.
+        // (removed forced pull: it doubled server traffic every 25s)
         const writeBack = () => {
           const fresh = investorState.user;
-          if (!fresh || fresh.id !== u.id) return;
+          if (!fresh || fresh.id !== u.id || !fresh.activeInvestments || fresh.activeInvestments.length === 0) return;
           window.valterraAdmin.updateUser(fresh.id, {
             profitVal: fresh.profitVal,
-            portfolioVal: Math.max(principal + liveProfit, Number(fresh.portfolioVal) || 0),
+            portfolioVal: Math.max(aggPrincipal + aggProfit, Number(fresh.portfolioVal) || 0),
             activeInvestments: fresh.activeInvestments
           });
           if (window.valterraAdmin.setStoredUserInvestments) {
             window.valterraAdmin.setStoredUserInvestments(fresh.id, fresh.email, fresh.activeInvestments);
           }
         };
-        const pull = window.refreshInvestorFromServer
-          ? window.refreshInvestorFromServer({ force: true })
-          : Promise.resolve(false);
-        pull.then(writeBack, writeBack);
+        writeBack(); // local write-back only
       }
     };
 
     updateTick();
-    window.liveYieldInterval = setInterval(updateTick, 2500);
+    window.liveYieldInterval = setInterval(() => { if (!document.hidden) updateTick(); }, 5000);
   };
 
   // 8. Render Active Investments Contracts in Dashboard
@@ -3012,6 +3074,11 @@
 
         if (msg.type === 'account_deleted') {
           window.terminateDeletedSession('This account was closed by administration. Session terminated.');
+        } else if (msg.type === 'balance_updated') {
+          // The admin settled a deposit in another tab of this browser: pull the
+          // credited balance and the new contract so TOTAL and the daily-earnings
+          // count-up start immediately instead of waiting for the 30s poll.
+          if (window.refreshInvestorFromServer) window.refreshInvestorFromServer({ force: true });
         } else if (msg.type === 'account_status') {
           investorState.user.status = data.status;
           window.syncActiveInvestorState();
@@ -3045,7 +3112,10 @@
   let investorRefreshQueued = null;
   let investorLastRefreshAt = 0;
   const INVESTOR_REFRESH_MIN_GAP_MS = 4000;
-  const INVESTOR_REFRESH_INTERVAL_MS = 30000;
+  // Realtime is the fast path; this poll is the guarantee. 10s keeps a settle
+  // reflected on the investor's balance without a manual refresh even when the
+  // Realtime channel is down or the tab was backgrounded.
+  const INVESTOR_REFRESH_INTERVAL_MS = 10000;
 
   // Assets = the larger of the stored balance and the contracts the investor
   // actually holds (principal + accrued yield). The admin console already derives
@@ -3083,7 +3153,6 @@
         if (sessionStorage.getItem('valterra_session_active') !== 'true') return false;
         if (!window.isSupabaseConfigured || !window.isSupabaseConfigured() || !window.getSupabaseClient) return false;
         if (!window.valterraAdmin) return false;
-        if (window.isAdminAuthenticated ? window.isAdminAuthenticated() : (sessionStorage.getItem('valterra_admin_session') === 'true')) return false;
 
         const sb = window.getSupabaseClient();
         if (!sb) return false;
@@ -3111,7 +3180,8 @@
           window.valterraAdmin.getAllUsers().find(x => x.email && x.email.toLowerCase() === email);
 
         const bal = Number(profile.balance) || 0;
-        const liq = (profile.liquid_usd !== undefined && profile.liquid_usd !== null) ? Number(profile.liquid_usd) : bal;
+        const serverLiq = (profile.liquid_usd !== undefined && profile.liquid_usd !== null) ? Number(profile.liquid_usd) : bal;
+        const liq = Math.max(serverLiq, Number(profile.profit_val) || 0);
         const prof = Number(profile.profit_val) || 0;
         const goldOz = (Number(profile.gold_balance_grams) || 0) / 31.1035;
         const verState = resolveLiveVerificationState(session.user, profile, view);
@@ -3159,13 +3229,9 @@
         investorState.user.isLoggedIn = true;
         investorLastRefreshAt = Date.now();
 
+        // Redraw the whole dashboard from the server copy: balances, TOTAL, yield bar,
+        // contracts and ledger all come from the same pull.
         window.syncActiveInvestorState();
-        if (window.renderActiveInvestmentsTable) {
-          window.renderActiveInvestmentsTable(user.activeInvestments || []);
-        }
-        if (window.renderTransactionsTable) {
-          window.renderTransactionsTable();
-        }
         return true;
       } catch (err) {
         console.warn('Investor refresh notice:', err);

@@ -131,6 +131,7 @@ const ADMIN_ONLY_POST_ACTIONS = new Set([
   'get_platform_state',
   'sync_platform_state',
   'approve_deposit',
+  'reject_deposit',
   'approve_withdrawal',
   'get_pending_queue',
   'sync_pending_queue',
@@ -370,14 +371,14 @@ function writeKeyed(map, { userId, email }, value) {
     map[userId] = value;
     map[userId.toLowerCase()] = value;
   }
-  if (email) map[email] = value;
+  if (email) { map[email] = value; try { map[String(email).trim().toLowerCase()] = value; } catch (_e) {} }
 }
 
 function readKeyed(map, userId, email) {
   if (!map || typeof map !== 'object') return undefined;
   if (userId && map[userId] !== undefined) return map[userId];
   if (userId && map[userId.toLowerCase()] !== undefined) return map[userId.toLowerCase()];
-  if (email && map[email] !== undefined) return map[email];
+  if (email && map[email] !== undefined) return map[email]; if (email && map[String(email).trim().toLowerCase()] !== undefined) return map[String(email).trim().toLowerCase()];
   return undefined;
 }
 
@@ -430,7 +431,29 @@ export function applyOperation(state, op, caller) {
       assertSize(op.investments, 'investments');
       const keys = resolveUserKeys(op, caller);
       if (!state.userInvestments || typeof state.userInvestments !== 'object') state.userInvestments = {};
-      writeKeyed(state.userInvestments, keys, op.investments);
+      // Merge by contract id. A client that has not seen a contract (stale cache,
+      // second device, yield write-back) can never delete it. Removal is explicit
+      // via removeInvestment.
+      const curRaw = readKeyed(state.userInvestments, keys.userId, keys.email);
+      const cur = Array.isArray(curRaw) ? curRaw : [];
+      const byId = new Map();
+      cur.forEach((inv) => { if (inv && inv.id) byId.set(String(inv.id), inv); });
+      op.investments.forEach((inv) => {
+        if (!inv || typeof inv !== 'object' || !inv.id) return;
+        byId.set(String(inv.id), Object.assign({}, byId.get(String(inv.id)) || {}, inv));
+      });
+      writeKeyed(state.userInvestments, keys, Array.from(byId.values()).slice(0, MAX_INVESTMENTS));
+      return { ok: true };
+    }
+
+    case 'removeInvestment': {
+      const keys = resolveUserKeys(op, caller);
+      const contractId = op.contractId ? String(op.contractId) : '';
+      if (!contractId) throw new HttpError(400, 'contractId is required');
+      if (!state.userInvestments || typeof state.userInvestments !== 'object') return { ok: true };
+      const curRaw = readKeyed(state.userInvestments, keys.userId, keys.email);
+      if (!Array.isArray(curRaw)) return { ok: true };
+      writeKeyed(state.userInvestments, keys, curRaw.filter((inv) => !inv || String(inv.id) !== contractId));
       return { ok: true };
     }
 
@@ -439,12 +462,12 @@ export function applyOperation(state, op, caller) {
       if (!tx || typeof tx !== 'object' || Array.isArray(tx)) throw new HttpError(400, 'transaction must be an object');
       if (JSON.stringify(tx).length > MAX_RECORD_BYTES) throw new HttpError(413, 'transaction is too large');
       const keys = resolveUserKeys(op, caller);
-      const ownerKey = keys.userId || keys.email;
+      const ownerKeyUnused = keys.userId || keys.email;
       if (!state.userTransactions || typeof state.userTransactions !== 'object') state.userTransactions = {};
-      const current = Array.isArray(state.userTransactions[ownerKey]) ? state.userTransactions[ownerKey] : [];
+      const curRaw = readKeyed(state.userTransactions, keys.userId, keys.email); const curArr = Array.isArray(curRaw) ? curRaw : [];
       const key = txKey(tx);
-      const next = [tx].concat(current.filter((t) => txKey(t) !== key)).slice(0, MAX_TRANSACTIONS_PER_USER);
-      state.userTransactions[ownerKey] = next;
+      const next = [tx].concat(curArr.filter((t) => txKey(t) !== key)).slice(0, MAX_TRANSACTIONS_PER_USER);
+      writeKeyed(state.userTransactions, keys, next);
       return { ok: true };
     }
 
@@ -454,9 +477,21 @@ export function applyOperation(state, op, caller) {
       }
       assertSize(op.transactions, 'transactions');
       const keys = resolveUserKeys(op, caller);
-      const ownerKey = keys.userId || keys.email;
       if (!state.userTransactions || typeof state.userTransactions !== 'object') state.userTransactions = {};
-      state.userTransactions[ownerKey] = op.transactions;
+      // Union by txKey, client rows first so a client's newer status wins.
+      // A stale client can never erase ledger rows it has not seen.
+      const curRaw = readKeyed(state.userTransactions, keys.userId, keys.email);
+      const cur = Array.isArray(curRaw) ? curRaw : [];
+      const seen = new Set();
+      const merged = [];
+      op.transactions.concat(cur).forEach((tx) => {
+        if (!tx || typeof tx !== 'object') return;
+        const k = txKey(tx);
+        if (seen.has(k)) return;
+        seen.add(k);
+        merged.push(tx);
+      });
+      writeKeyed(state.userTransactions, keys, merged.slice(0, MAX_TRANSACTIONS_PER_USER));
       return { ok: true };
     }
 
@@ -547,9 +582,7 @@ export function viewFor(state, caller) {
   const own = (r) => ownsRecord(caller, r);
   const investments = readKeyed(state.userInvestments, caller.id, caller.email);
   const verified = readKeyed(state.userVerifications, caller.id, caller.email);
-  const txs = state.userTransactions
-    ? state.userTransactions[caller.id] || state.userTransactions[caller.email]
-    : undefined;
+  const txs = readKeyed(state.userTransactions, caller.id, caller.email);
 
   return {
     role: 'investor',
@@ -1096,6 +1129,76 @@ export async function purgeUserEverywhere(cfg, { id, email }, caller, fetchImpl 
 // /api/platform-state request handler (host independent)
 // --------------------------------------------------------------------------
 
+/**
+ * Recover contracts that exist in public.investments but are missing from the
+ * PLATFORM_STATE blob. The blob is the only thing the dashboards read, so a
+ * failed mirror used to make a settled contract invisible forever. This makes
+ * the table the durable record and the blob a cache.
+ */
+async function hydrateContractsFromTable(cfg, state, caller, fetchImpl) {
+  if (!state || typeof state !== 'object') return;
+  const filter = caller.isAdmin ? '' : `&user_id=eq.${encodeURIComponent(caller.id)}`;
+  let rows = [];
+  try {
+    const res = await fetchImpl(
+      `${cfg.url}/rest/v1/investments?select=*${filter}&order=started_at.desc&limit=1000`,
+      { headers: serviceHeaders(cfg) }
+    );
+    if (!res.ok) return;
+    const data = await res.json();
+    rows = Array.isArray(data) ? data : [];
+  } catch (e) {
+    return;
+  }
+  if (rows.length === 0) return;
+
+  if (!state.userInvestments || typeof state.userInvestments !== 'object') state.userInvestments = {};
+
+  const byOwner = new Map();
+  rows.forEach((row) => {
+    if (!row || !row.user_id) return;
+    if (!byOwner.has(row.user_id)) byOwner.set(row.user_id, []);
+    byOwner.get(row.user_id).push(row);
+  });
+
+  byOwner.forEach((ownerRows, ownerId) => {
+    const keys = [String(ownerId), String(ownerId).toLowerCase()];
+    const cur = readKeyed(state.userInvestments, ownerId, '');
+    const existing = Array.isArray(cur) ? cur.slice() : [];
+    const seen = new Set();
+    existing.forEach((inv) => {
+      if (!inv) return;
+      if (inv.id) seen.add(String(inv.id));
+      if (inv.txHash) seen.add(String(inv.txHash));
+    });
+    let added = false;
+    ownerRows.forEach((row) => {
+      const ref = row.contract_ref || row.tx_hash || String(row.id);
+      if (!ref || seen.has(String(ref))) return;
+      if (row.tx_hash && seen.has(String(row.tx_hash))) return;
+      const startedMs = Date.parse(row.started_at || row.created_at || '') || Date.now();
+      const st = String(row.status || '').toLowerCase();
+      existing.push({
+        id: String(ref),
+        planName: row.plan_name || 'Investment Plan',
+        amount: Number(row.amount ?? row.deposit_amount) || 0,
+        dailyRate: Number(row.daily_rate ?? row.daily_profit_rate) || 0.10,
+        dailyProfit: Number(row.daily_profit) || 0,
+        startDate: new Date(startedMs).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', hour: '2-digit', minute: '2-digit' }),
+        startTimestamp: startedMs,
+        status: st === 'active' ? 'Active' : (st === 'pending' ? 'Pending Approval' : (row.status || 'Active')),
+        accruedProfit: Number(row.accrued_profit) || 0,
+        totalEarned: Number(row.accrued_profit) || 0,
+        fundingMethod: row.funding_method || 'crypto',
+        txHash: row.tx_hash || ''
+      });
+      seen.add(String(ref));
+      added = true;
+    });
+    if (added) keys.forEach((k) => { state.userInvestments[k] = existing; });
+  });
+}
+
 export async function handlePlatformState({ method, authorization, body, env, fetchImpl = fetch }) {
   try {
     const m = String(method || '').toUpperCase();
@@ -1106,6 +1209,7 @@ export async function handlePlatformState({ method, authorization, body, env, fe
 
     if (m === 'GET') {
       const state = await readPlatformState(cfg, fetchImpl);
+      await hydrateContractsFromTable(cfg, state, caller, fetchImpl);
       return { status: 200, body: Object.assign({ success: true }, viewFor(state, caller)) };
     }
 

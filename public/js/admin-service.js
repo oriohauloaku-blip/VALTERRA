@@ -199,6 +199,17 @@
     });
   };
 
+  // setInvestments merges by contract id, so deletion must be explicit.
+  const removeStoredUserInvestment = async (id, email, contractId) => {
+    if (!window.valterraPlatform || !contractId) return;
+    await applyPlatformSerialized({
+      op: 'removeInvestment',
+      userId: id || '',
+      email: email || '',
+      contractId: String(contractId)
+    });
+  };
+
   // Seed with known deleted demo IDs so new incognito sessions never flash deleted accounts
   const INITIAL_SEED_DELETED_USERS = [
     'USR-8829-CH', 'alex.vance@investorvault.ch',
@@ -387,6 +398,8 @@
     if (!view || !view.success || !user || !window.valterraAdmin) return;
     const uploads = [];
 
+    // The server is authoritative whenever it has a copy, including an empty one
+    // (every contract rejected). Only seed the server when it has no copy at all.
     if (Array.isArray(view.investments)) {
       user.activeInvestments = view.investments;
       if (user.id) { userInvestmentsCache[user.id] = view.investments; userInvestmentsCache[String(user.id).toLowerCase()] = view.investments; }
@@ -990,9 +1003,11 @@
           if (updateData.name !== undefined) dbUpdate.full_name = updateData.name;
           if (updateData.phone !== undefined) dbUpdate.phone = updateData.phone;
           if (updateData.portfolioVal !== undefined) dbUpdate.balance = Number(updateData.portfolioVal);
+          // Balance (portfolio) and liquid_usd are independent columns: never
+          // let a liquid-only write clobber the settled portfolio total.
+          // Reads reconstruct liquid as max(server liquid, accrued yield).
           if (updateData.liquidUSD !== undefined) {
             dbUpdate.liquid_usd = Number(updateData.liquidUSD);
-            if (updateData.portfolioVal === undefined) dbUpdate.balance = Number(updateData.liquidUSD);
           }
           if (updateData.profitVal !== undefined) dbUpdate.profit_val = Number(updateData.profitVal);
           if (updateData.tier !== undefined) {
@@ -1433,11 +1448,17 @@
   // Exposed so a settled-but-uncredited deposit can be repaired on demand, and so
   // the repair can be exercised without a live Supabase session.
   window.valterraAdmin.reconcileCompletedDeposits = reconcileCompletedDeposits;
+  window.valterraAdmin.removeStoredUserInvestment = removeStoredUserInvestment;
   window.valterraAdmin.applyInvestorServerView = applyInvestorServerView;
   window.valterraAdmin.flushSyncOutbox = flushSyncOutbox;
   window.valterraAdmin.getUserDailyRate = getUserDailyRate;
   window.valterraAdmin.getUserDailyReturn = getUserDailyReturn;
   window.valterraAdmin.getUserDistributedProfit = getUserDistributedProfit;
+  // live-sync.js calls this by name; the real renderer is defined further down this file.
+  window.refreshAdminViews = function() {
+    ['renderAdminUsersTable', 'renderAdminDepositsTable', 'renderAdminWithdrawalsTable', 'renderAdminRailsTable', 'updateAdminOverviewMetrics', 'renderOverviewPendingSettlements']
+      .forEach(fn => { try { if (typeof window[fn] === 'function') window[fn](); } catch (e) { console.warn(fn, e); } });
+  };
 
   // =========================================================================
   // ADMIN ACCOUNTS & AUTHENTICATION CONTROLLER
@@ -1756,8 +1777,7 @@
           sessionStorage.setItem('valterra_admin_session', 'true');
           sessionStorage.setItem('valterra_active_admin', JSON.stringify(activeAdmin));
           sessionStorage.setItem('valterra_admin_last_activity', nowStr);
-          window.showToast(`🔐 Welcome back, ${activeAdmin.name}! Connected to live database.`, 'success');
-          startAdminInactivityTracker();
+                    startAdminInactivityTracker();
           if (window.valterraLiveSync && window.valterraLiveSync.ensure) window.valterraLiveSync.ensure();
           await window.syncAdminFromSupabase();
           window.showAdminConsoleView({ skipSync: true });
@@ -1796,7 +1816,6 @@
       sessionStorage.setItem('valterra_active_admin', JSON.stringify(activeAdmin));
       sessionStorage.setItem('valterra_admin_last_activity', nowStr);
       startAdminInactivityTracker();
-      window.showToast(`🔐 Welcome back, ${activeAdmin.name}! Loading Console...`, 'success');
 
       let hasSupabaseSession = false;
       if (window.isSupabaseConfigured && window.isSupabaseConfigured()) {
@@ -2172,7 +2191,7 @@
       await Promise.all([profilesPromise, queuePromise]);
 
 
-      if (!profiles && !authRejected && sb) {
+      if ((!profiles || profiles.length === 0) && !authRejected && sb) {
         try {
           const { data: clientProfiles } = await sb
             .from('profiles')
@@ -2301,7 +2320,7 @@
 
         // With the complete server list, it IS the client list: accounts that
         // exist only in this device's cache (stale, deleted elsewhere, samples) go.
-        if (profilesComplete) {
+        if (profilesComplete && realClients.length > 0) {
           const liveIds = new Set(realClients.filter(p => !deletedIds.includes(p.id)).map(p => p.id));
           const seen = new Set();
           window.valterraAdmin.users = window.valterraAdmin.users.filter(u => {
@@ -2329,6 +2348,9 @@
           return !deletedIds.includes(u.id) && (!u.email || !deletedIds.includes(u.email.toLowerCase()));
         });
         window.valterraAdmin.saveUsers();
+        // The admin may also be the signed-in investor in this tab: redraw their dashboard
+        // from the freshly pulled server copy so both views agree.
+        if (window.syncActiveInvestorState) window.syncActiveInvestorState();
       }
 
       // Reconcile any unqueued pending plan investments across synchronized users
@@ -3462,7 +3484,7 @@
     window.showToast('✅ Pending Action Queue successfully reset & synchronized.', 'success');
   };
 
-  window.approveDeposit = function(depId) {
+  window.approveDeposit = async function(depId) {
     const list = window.valterraAdmin.getAllDeposits();
     const item = list.find(d => d.id === depId);
     if (!item) return;
@@ -3470,21 +3492,46 @@
       window.showToast('This deposit has already been approved.', 'info');
       return;
     }
-    item.status = 'Completed';
-    window.valterraAdmin.saveDeposits(list);
-    pushPendingTransactionsToSupabase('deposit', item);
+    const settleToken = window.getSupabaseAccessToken ? await window.getSupabaseAccessToken(false) : null;
+    const settleMe = window.sbGetCurrentUser ? await window.sbGetCurrentUser().catch(() => null) : null;
+    if (!settleToken || !settleMe || !settleMe.profile || settleMe.profile.is_admin !== true) {
+      window.showToast('Live admin session required: sign the console in with your Supabase admin account, then settle again.', 'error');
+      return;
+    }
+    // Resolve the investor BEFORE anything is marked settled. The credit is a
+    // server-side write keyed on this account; if the console's in-memory list
+    // does not have it yet (fresh load, failed pull) the settle used to be
+    // skipped entirely while the deposit still showed Completed.
+    const findInvestor = () => window.valterraAdmin.getUserById(item.userId) ||
+      window.valterraAdmin.users.find(usr => usr.email && item.userEmail && usr.email.toLowerCase() === item.userEmail.toLowerCase());
+    let u = findInvestor();
+    if (!u && window.syncAdminFromSupabase) {
+      await window.syncAdminFromSupabase().catch(() => {});
+      u = findInvestor();
+    }
+    if (!u) {
+      window.showToast('Could not resolve the investor for this deposit - nothing was settled. Refresh the console and retry.', 'error');
+      return;
+    }
 
     // Credit user & activate plan
-    const u = window.valterraAdmin.getUserById(item.userId) || window.valterraAdmin.users.find(usr => usr.email && item.userEmail && usr.email.toLowerCase() === item.userEmail.toLowerCase());
     if (u) {
       const addAmt = Number(item.usdAmount) || 0;
       const isBalanceFunding = (item.fundingMethod === 'balance');
+      const preSettle = {
+        liquidUSD: u.liquidUSD,
+        portfolioVal: u.portfolioVal,
+        profitVal: u.profitVal,
+        tier: u.tier,
+        activeInvestments: Array.isArray(u.activeInvestments) ? u.activeInvestments.map(inv => Object.assign({}, inv)) : u.activeInvestments
+      };
       const isPlanDep = Boolean(item.planName || (item.id && item.id.includes('PLAN')) || (item.id && item.id.includes('ALLOC')) || item.contractId || (addAmt >= 500 && (!u.activeInvestments || u.activeInvestments.length === 0)));
       
       const planName = item.planName || u.tier || 'Bronze Plan (10% Daily)';
       const rate = planDailyRate(planName);
 
       const dailyProfit = Number((addAmt * rate).toFixed(2));
+      let settledContract = null;
 
       if (isPlanDep) {
         if (!Array.isArray(u.activeInvestments)) u.activeInvestments = [];
@@ -3522,24 +3569,23 @@
         u.tier = planName;
         // Credit the initial distributed daily return immediately upon approval
         u.profitVal = Math.max(Number(u.profitVal || 0), dailyProfit);
+        settledContract = existingIdx !== -1 ? u.activeInvestments[existingIdx] : u.activeInvestments[0];
         setStoredUserInvestments(u.id, u.email, u.activeInvestments);
       }
 
       const distributedAdd = isPlanDep ? dailyProfit : 0;
-      const newLiquid = isBalanceFunding ? (Number(u.liquidUSD || 0) + distributedAdd) : ((Number(u.liquidUSD) || 0) + addAmt + distributedAdd);
-      const newPort = (Number(u.portfolioVal) || 0) + addAmt + distributedAdd;
+const principalAdd = (isPlanDep || !isBalanceFunding) ? addAmt : 0;
+// Principal always enters the portfolio on approval: balance escrow left liquid, crypto never touched it.
+      const newLiquid = (Number(u.liquidUSD) || 0) + distributedAdd + (isPlanDep ? 0 : addAmt);
+      const newPort = (Number(u.portfolioVal) || 0) + principalAdd + distributedAdd;
 
       u.liquidUSD = newLiquid;
       u.portfolioVal = newPort;
 
-      window.valterraAdmin.updateUser(u.id, {
-        liquidUSD: newLiquid,
-        portfolioVal: newPort,
-        profitVal: u.profitVal || 0,
-        activeInvestments: u.activeInvestments,
-        tier: u.tier
-      });
-      window.valterraAdmin.addUserTransaction(u.id, {
+      // The server owns the settle: it credits the profile, writes the contract
+      // and ledger row, and mirrors both into PLATFORM_STATE. The local mirror
+      // below only keeps the console in step until the next pull.
+      const settleTx = {
         date: new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', hour: '2-digit', minute: '2-digit' }),
         type: isPlanDep ? 'Plan Investment Approved' : 'Deposit Approved',
         category: 'deposit',
@@ -3547,31 +3593,113 @@
         amount: `+$${addAmt.toLocaleString(undefined, {minimumFractionDigits:2})}`,
         txid: item.txHash || ('TX-' + Math.floor(100000 + Math.random() * 900000)),
         status: 'Completed'
+      };
+      let settlePayload = null;
+      if (window.valterraApi) {
+        const settleRes = await window.valterraApi('/api/admin-users', {
+          method: 'POST',
+          body: {
+            action: 'approve_deposit',
+            depositId: item.id,
+            userId: u.id,
+            userEmail: u.email || item.userEmail || '',
+            amount: addAmt,
+            planName: isPlanDep ? planName : '',
+            dailyRate: rate,
+            dailyProfit: dailyProfit,
+            txHash: item.txHash || '',
+            coin: item.coin || 'BTC',
+            fundingMethod: isBalanceFunding ? 'balance' : 'crypto',
+            isPlan: isPlanDep,
+            contractId: settledContract ? settledContract.id : '',
+            txid: settleTx.txid,
+            txType: settleTx.type,
+            txDate: settleTx.date,
+            txAsset: settleTx.asset
+          }
+        }).catch(function () { return null; });
+        if (settleRes && settleRes.ok) settlePayload = await settleRes.json().catch(function () { return null; });
+      }
+      if (!settlePayload || !settlePayload.success) {
+        u.liquidUSD = preSettle.liquidUSD;
+        u.portfolioVal = preSettle.portfolioVal;
+        u.profitVal = preSettle.profitVal;
+        u.tier = preSettle.tier;
+        u.activeInvestments = preSettle.activeInvestments;
+        setStoredUserInvestments(u.id, u.email, u.activeInvestments);
+        window.valterraAdmin.updateUser(u.id, {
+          liquidUSD: u.liquidUSD,
+          portfolioVal: u.portfolioVal,
+          profitVal: u.profitVal,
+          activeInvestments: u.activeInvestments,
+          tier: u.tier
+        });
+        item.status = 'Pending';
+        window.valterraAdmin.saveDeposits(list);
+        await pushPendingTransactionsToSupabase('deposit', item).catch(function () {});
+        window.showToast('Settlement rejected by the server - the deposit is still pending.', 'error');
+        window.renderAdminDepositsTable();
+        window.renderOverviewPendingSettlements();
+        return;
+      }
+      const settledBalances = settlePayload.balances || null;
+      const finalLiquid = settledBalances ? Number(settledBalances.liquid_usd) : newLiquid;
+      const finalPort = settledBalances ? Number(settledBalances.balance) : newPort;
+      const finalProfit = settledBalances ? Number(settledBalances.profit_val) : (u.profitVal || 0);
+      u.liquidUSD = finalLiquid;
+      u.portfolioVal = finalPort;
+      u.profitVal = finalProfit;
+      window.valterraAdmin.updateUser(u.id, {
+        liquidUSD: finalLiquid,
+        portfolioVal: finalPort,
+        profitVal: finalProfit,
+        activeInvestments: u.activeInvestments,
+        tier: u.tier
       });
+      if (!Array.isArray(u.transactions)) u.transactions = [];
+      u.transactions.unshift(settleTx);
+      window.valterraAdmin.saveUsers();
 
       if (window.investorState && window.investorState.user && (window.investorState.user.id === u.id || (window.investorState.user.email && u.email && window.investorState.user.email.toLowerCase() === u.email.toLowerCase()))) {
-        window.investorState.user.liquidUSD = newLiquid;
-        window.investorState.user.portfolioVal = newPort;
-        window.investorState.user.profitVal = u.profitVal || 0;
+        window.investorState.user.liquidUSD = finalLiquid;
+        window.investorState.user.portfolioVal = finalPort;
+        window.investorState.user.profitVal = finalProfit;
         if (isPlanDep) {
           window.investorState.user.activeInvestments = u.activeInvestments;
           window.investorState.user.tier = u.tier;
         }
+        if (window.valterraLiveSync && window.valterraLiveSync.refresh) window.valterraLiveSync.refresh();
         if (window.syncActiveInvestorState) window.syncActiveInvestorState();
         if (window.renderActiveInvestmentsTable) window.renderActiveInvestmentsTable(u.activeInvestments);
       }
     }
 
+    // The server confirmed the credit above, so only now is the deposit settled.
+    item.status = 'Completed';
+    window.valterraAdmin.saveDeposits(list);
+    await pushPendingTransactionsToSupabase('deposit', item);
+
+    // Tell the investor's tab (same browser) to pull the credited balance and
+    // the new contract, so TOTAL ACCOUNT VALUE and the daily-earnings count-up
+    // start now rather than on the next 30s poll.
+    if (window.valterraBroadcast) window.valterraBroadcast('balance_updated', { id: u.id, email: u.email || '' });
     if (window.valterraBroadcast) window.valterraBroadcast('action_queue_updated');
 
     window.showToast(`✅ Investment deposit ${depId} ($${Number(item.usdAmount || 0).toLocaleString(undefined, {minimumFractionDigits:2})}) approved! Live yield activated.`, 'success');
     window.renderAdminDepositsTable();
     window.renderAdminUsersTable();
     window.updateAdminOverviewMetrics();
+    if (window.valterraAdmin.flushSyncOutbox) await window.valterraAdmin.flushSyncOutbox().catch(() => {});
+    if (window.valterraPlatform) {
+      const verify = await window.valterraPlatform.get().catch(() => null);
+      if (!verify || !verify.success) {
+        window.showToast('Settled locally, but the live server did not confirm - check SUPABASE_SERVICE_ROLE_KEY and retry.', 'error');
+      }
+    }
     window.renderOverviewPendingSettlements();
   };
 
-  window.rejectDeposit = function(depId) {
+  window.rejectDeposit = async function(depId) {
     if (!confirm(`Are you sure you want to reject deposit ${depId}?`)) return;
     const list = window.valterraAdmin.getAllDeposits();
     const item = list.find(d => d.id === depId);
@@ -3583,11 +3711,43 @@
     // If this was an investment, remove pending contract and refund balance if needed
     const u = window.valterraAdmin.getUserById(item.userId) || window.valterraAdmin.users.find(usr => usr.email && item.userEmail && usr.email.toLowerCase() === item.userEmail.toLowerCase());
     if (u) {
+      // The server owns the rejection: it refunds balance escrow and drops the
+      // pending contract from PLATFORM_STATE. The local mirror below matches it.
+      let rejectOk = false;
+      if (window.valterraApi) {
+        const rejectRes = await window.valterraApi('/api/admin-users', {
+          method: 'POST',
+          body: {
+            action: 'reject_deposit',
+            depositId: item.id,
+            userId: u.id,
+            userEmail: u.email || item.userEmail || '',
+            amount: Number(item.usdAmount) || 0,
+            fundingMethod: item.fundingMethod || 'crypto',
+            contractId: item.contractId || '',
+            planName: item.planName || ''
+          }
+        }).catch(function () { return null; });
+        rejectOk = Boolean(rejectRes && rejectRes.ok);
+      }
+      if (!rejectOk) {
+        item.status = 'Pending';
+        window.valterraAdmin.saveDeposits(list);
+        await pushPendingTransactionsToSupabase('deposit', item).catch(function () {});
+        window.showToast('Rejection rejected by the server - the deposit is still pending.', 'error');
+        window.renderAdminDepositsTable();
+        window.renderOverviewPendingSettlements();
+        return;
+      }
       if (Array.isArray(u.activeInvestments)) {
         const invIdx = u.activeInvestments.findIndex(inv => inv.id === item.contractId || (item.planName && inv.planName === item.planName && inv.status !== 'Active'));
         if (invIdx !== -1) {
+          const droppedId = u.activeInvestments[invIdx] && u.activeInvestments[invIdx].id;
           u.activeInvestments.splice(invIdx, 1);
-          setStoredUserInvestments(u.id, u.email, u.activeInvestments);
+          if (u.id) userInvestmentsCache[u.id] = u.activeInvestments;
+          if (u.id) userInvestmentsCache[String(u.id).toLowerCase()] = u.activeInvestments;
+          if (u.email) userInvestmentsCache[u.email.toLowerCase()] = u.activeInvestments;
+          if (droppedId) await removeStoredUserInvestment(u.id, u.email, droppedId);
         }
       }
       if (item.fundingMethod === 'balance') {
@@ -4282,7 +4442,7 @@
       });
   };
 
-  // Real-time background poller: polls Supabase for newly registered users & deposits every 10s when admin console is active
+  // Real-time background poller: polls Supabase for newly registered users & deposits every 30s when admin console is active
   setInterval(() => {
     if (document.visibilityState !== 'visible') return;
     if (typeof window.isAdminAuthenticated === 'function' && window.isAdminAuthenticated() && window.syncAdminFromSupabase) {
@@ -4290,7 +4450,7 @@
         window.refreshAdminViews();
       }).catch(() => {});
     }
-  }, 10000);
+  }, 30000);
 
   // Cross-tab real-time sync for pending action queue via BroadcastChannel (zero localStorage)
   try {
