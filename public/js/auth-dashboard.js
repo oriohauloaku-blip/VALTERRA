@@ -2640,11 +2640,26 @@ const portEl = document.getElementById('dashPortfolioVal');
 
     if (bodies.length === 0) return;
 
-    const list = investmentsList || investorState.user.activeInvestments || [];
+    const rawList = investmentsList || investorState.user.activeInvestments || [];
+
+    // This table is the investor's full investment record, not just the live
+    // contracts: every plan they have ever taken is listed, with its status.
+    const statusRank = (inv) => {
+      const s = String((inv && inv.status) || '').toLowerCase();
+      if (s === 'active' || s === 'compounding') return 0;
+      if (s === 'pending' || s === 'pending approval' || s === 'pending desk approval') return 1;
+      return 2;
+    };
+    const list = rawList.slice().sort((a, b) => {
+      const d = statusRank(a) - statusRank(b);
+      if (d !== 0) return d;
+      return (Number(b && b.startTimestamp) || 0) - (Number(a && a.startTimestamp) || 0);
+    });
+
     bodies.forEach(tbody => {
       tbody.innerHTML = '';
       if (list.length === 0) {
-        tbody.innerHTML = '<tr><td colspan="6" style="text-align:center; padding:2rem; color:var(--inst-text-muted);"><i class="fas fa-layer-group" style="font-size:1.5rem; margin-bottom:0.5rem; display:block; opacity:0.5;"></i>No active investment contracts yet. Select a compounding package above to activate daily returns.</td></tr>';
+        tbody.innerHTML = '<tr><td colspan="6" style="text-align:center; padding:2rem; color:var(--inst-text-muted);"><i class="fas fa-layer-group" style="font-size:1.5rem; margin-bottom:0.5rem; display:block; opacity:0.5;"></i>No investment records yet. Select a compounding package above to activate daily returns.</td></tr>';
         return;
       }
 
@@ -2667,40 +2682,67 @@ const portEl = document.getElementById('dashPortfolioVal');
         const dailyEarn = Number(inv.dailyProfit) || (amt * rate);
         inv.dailyProfit = dailyEarn;
         const isApproved = (inv.status === 'Active' || inv.status === 'Compounding');
+        const statusText = String(inv.status || '').toLowerCase();
+        const isClosed = !isApproved && statusText !== 'pending' && statusText !== 'pending approval' && statusText !== 'pending desk approval';
+
+        const statusBadge = isApproved
+          ? `<span class="inst-status-badge inst-status-completed" style="font-size:0.68rem; padding:0.18rem 0.45rem;">
+               <i class="fas fa-circle-check" style="font-size:0.55rem; color:#0C855B;"></i> Active &amp; Compounding
+             </span>`
+          : isClosed
+            ? `<span class="inst-status-badge" style="font-size:0.68rem; padding:0.18rem 0.5rem; background:#EEF2F0; color:#4B5F56; border:1px solid #D5DEDA; font-weight:700;">
+                 <i class="fas fa-flag-checkered" style="font-size:0.55rem;"></i> ${inv.status || 'Completed'}
+               </span>`
+            : `<span class="inst-status-badge inst-status-pending" style="font-size:0.68rem; padding:0.18rem 0.5rem; background:#FEF3C7; color:#B45309; border:1px solid #FCD34D; font-weight:700;">
+                 <i class="fas fa-clock" style="font-size:0.55rem; color:#D97706;"></i> Pending Desk Approval
+               </span>`;
+
+        const actionCell = isApproved
+          ? `<button class="inst-btn-social" style="padding:0.25rem 0.6rem; font-size:0.72rem; color:#0C4533; border-color:var(--inst-border); background:#F6FAF8;" onclick="window.openInvestModal('${inv.planName}')">
+               <i class="fas fa-plus"></i> Top Up
+             </button>`
+          : isClosed
+            ? `<span style="font-size:0.72rem; color:#647E73; font-weight:600;"><i class="fas fa-lock"></i> Closed</span>`
+            : `<span style="font-size:0.72rem; color:#B45309; font-weight:600;"><i class="fas fa-hourglass-half"></i> Under Desk Review</span>`;
 
         tr.innerHTML = `
           <td style="font-family:monospace; color:#647E73; font-size:0.8rem;">${inv.id || 'INV-' + Math.floor(1000 + Math.random()*9000)}</td>
           <td>
-            <span style="font-weight:700; color:#0C4533;"><i class="fas fa-shield-halved" style="color:${isApproved ? '#0C855B' : '#D97706'};"></i> ${inv.planName}</span>
+            <span style="font-weight:700; color:#0C4533;"><i class="fas fa-shield-halved" style="color:${isApproved ? '#0C855B' : isClosed ? '#647E73' : '#D97706'};"></i> ${inv.planName}</span>
+            ${inv.startDate ? `<div style="font-size:0.7rem; color:#8FA89B; margin-top:2px;">Started ${inv.startDate}</div>` : ''}
           </td>
           <td style="font-weight:800; color:#0C4533;">$${amt.toLocaleString(undefined, {minimumFractionDigits:2, maximumFractionDigits:2})}</td>
           <td style="font-weight:700; color:#0C4533;">${(rate * 100).toFixed(0)}% / day</td>
-          <td style="font-weight:800; color:${isApproved ? '#0C855B' : '#D97706'};">
+          <td style="font-weight:800; color:${isApproved ? '#0C855B' : isClosed ? '#647E73' : '#D97706'};">
             +$${dailyEarn.toLocaleString(undefined, {minimumFractionDigits:2, maximumFractionDigits:2})} / day
-            ${isApproved ? `<div style="font-size:0.72rem; color:#0C855B; font-weight:700; margin-top:2px;"><i class="fas fa-bolt"></i> Live Yield: +$${(Number(inv.accruedProfit) || dailyEarn).toFixed(2)}</div>` : `<div style="font-size:0.70rem; color:#D97706; font-weight:600; margin-top:2px;"><i class="fas fa-clock"></i> Starts on Approval</div>`}
+            ${isApproved ? `<div style="font-size:0.72rem; color:#0C855B; font-weight:700; margin-top:2px;"><i class="fas fa-bolt"></i> Live Yield: +$${(Number(inv.accruedProfit) || dailyEarn).toFixed(2)}</div>` : isClosed ? `<div style="font-size:0.70rem; color:#647E73; font-weight:600; margin-top:2px;"><i class="fas fa-check"></i> Earned: +$${(Number(inv.totalEarned) || Number(inv.accruedProfit) || 0).toFixed(2)}</div>` : `<div style="font-size:0.70rem; color:#D97706; font-weight:600; margin-top:2px;"><i class="fas fa-clock"></i> Starts on Approval</div>`}
           </td>
           <td>
-            <div style="display:flex; align-items:center; gap:0.4rem;">
-              ${isApproved ? `
-                <span class="inst-status-badge inst-status-completed" style="font-size:0.68rem; padding:0.18rem 0.45rem;">
-                  <i class="fas fa-circle-check" style="font-size:0.55rem; color:#0C855B;"></i> Active &amp; Compounding
-                </span>
-                <button class="inst-btn-social" style="padding:0.25rem 0.6rem; font-size:0.72rem; color:#0C4533; border-color:var(--inst-border); background:#F6FAF8;" onclick="window.openInvestModal('${inv.planName}')">
-                  <i class="fas fa-plus"></i> Top Up
-                </button>
-              ` : `
-                <span class="inst-status-badge inst-status-pending" style="font-size:0.68rem; padding:0.18rem 0.5rem; background:#FEF3C7; color:#B45309; border:1px solid #FCD34D; font-weight:700;">
-                  <i class="fas fa-clock" style="font-size:0.55rem; color:#D97706;"></i> Pending Desk Approval
-                </span>
-                <span style="font-size:0.72rem; color:#B45309; font-weight:600;"><i class="fas fa-hourglass-half"></i> Under Desk Review</span>
-              `}
+            <div style="display:flex; align-items:center; gap:0.4rem; flex-wrap:wrap;">
+              ${statusBadge}
+              ${actionCell}
             </div>
           </td>
         `;
         tbody.appendChild(tr);
       });
+
+      // Record totals across every plan, so the investor can see lifetime figures.
+      const totalInvested = list.reduce((a, i) => a + (Number(i.amount) || 0), 0);
+      const totalDaily = list.reduce((a, i) => a + (Number(i.dailyProfit) || 0), 0);
+      const activeCount = list.filter(i => i.status === 'Active' || i.status === 'Compounding').length;
+      const foot = document.createElement('tr');
+      foot.innerHTML = `
+        <td colspan="2" style="font-weight:800; color:#0C4533; background:#F6FAF8;">${list.length} plan${list.length === 1 ? '' : 's'} on record (${activeCount} active)</td>
+        <td style="font-weight:800; color:#0C4533; background:#F6FAF8;">$${totalInvested.toLocaleString(undefined, {minimumFractionDigits:2, maximumFractionDigits:2})}</td>
+        <td style="background:#F6FAF8;"></td>
+        <td style="font-weight:800; color:#0C855B; background:#F6FAF8;">+$${totalDaily.toLocaleString(undefined, {minimumFractionDigits:2, maximumFractionDigits:2})} / day</td>
+        <td style="background:#F6FAF8;"></td>
+      `;
+      tbody.appendChild(foot);
     });
   };
+
 
   // 9. Execute Investment Plan Activation (Balance, Crypto)
   window.activateInvestmentPlan = function(planName, amount, fundingMethod, extra) {

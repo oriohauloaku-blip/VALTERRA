@@ -1761,9 +1761,12 @@
     let supabaseAttempted = false;
     if (window.isSupabaseConfigured && window.isSupabaseConfigured() && window.sbSignIn) {
       try {
-        supabaseAttempted = true;
         const sbRes = await window.sbSignIn(email, pass);
-        if (sbRes && sbRes.mock) supabaseAttempted = false;
+        // Only treat the Supabase attempt as done when it actually produced a
+        // session. A failed attempt must still fall through to
+        // ensureAdminSupabaseSession below, otherwise the console opens with no
+        // live session and every settle is rejected.
+        supabaseAttempted = Boolean(sbRes && sbRes.success && !sbRes.mock);
         if (sbRes.success && sbRes.profile && (sbRes.profile.is_admin || isMasterEmail)) {
           clearAdminFailedAttempts();
           updateAdminLockoutUI();
@@ -3492,11 +3495,34 @@
       window.showToast('This deposit has already been approved.', 'info');
       return;
     }
-    const settleToken = window.getSupabaseAccessToken ? await window.getSupabaseAccessToken(false) : null;
-    const settleMe = window.sbGetCurrentUser ? await window.sbGetCurrentUser().catch(() => null) : null;
-    if (!settleToken || !settleMe || !settleMe.profile || settleMe.profile.is_admin !== true) {
-      window.showToast('Live admin session required: sign the console in with your Supabase admin account, then settle again.', 'error');
-      return;
+    // The settle is a server-side write that needs a live Supabase admin session.
+    // The console can be open with only its local sessionStorage flag (new tab,
+    // browser restart, or a failed Supabase sign-in), so re-establish the session
+    // here instead of dead-ending the button.
+    const hasLiveAdminSession = async () => {
+      const token = window.getSupabaseAccessToken ? await window.getSupabaseAccessToken(false) : null;
+      const me = window.sbGetCurrentUser ? await window.sbGetCurrentUser().catch(() => null) : null;
+      return Boolean(token && me && me.profile && me.profile.is_admin === true);
+    };
+
+    if (!(await hasLiveAdminSession())) {
+      let adminEmail = '';
+      try {
+        const stored = JSON.parse(sessionStorage.getItem('valterra_active_admin') || '{}');
+        adminEmail = stored.email || '';
+      } catch (e) {}
+      if (!adminEmail) adminEmail = 'info@valterracapitals.com';
+
+      const pwd = window.prompt(
+        `Live admin session required to settle.\n\nRe-enter the Supabase password for ${adminEmail}:`
+      );
+      if (pwd && window.ensureAdminSupabaseSession) {
+        await window.ensureAdminSupabaseSession(adminEmail, pwd).catch(() => false);
+      }
+      if (!(await hasLiveAdminSession())) {
+        window.showToast('Live admin session required: sign the console in with your Supabase admin account, then settle again.', 'error');
+        return;
+      }
     }
     // Resolve the investor BEFORE anything is marked settled. The credit is a
     // server-side write keyed on this account; if the console's in-memory list
