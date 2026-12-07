@@ -3365,12 +3365,23 @@
       window.showToast('Live admin session required: sign the console in with your Supabase admin account, then settle again.', 'error');
       return;
     }
-    item.status = 'Completed';
-    window.valterraAdmin.saveDeposits(list);
-    await pushPendingTransactionsToSupabase('deposit', item);
+    // Resolve the investor BEFORE anything is marked settled. The credit is a
+    // server-side write keyed on this account; if the console's in-memory list
+    // does not have it yet (fresh load, failed pull) the settle used to be
+    // skipped entirely while the deposit still showed Completed.
+    const findInvestor = () => window.valterraAdmin.getUserById(item.userId) ||
+      window.valterraAdmin.users.find(usr => usr.email && item.userEmail && usr.email.toLowerCase() === item.userEmail.toLowerCase());
+    let u = findInvestor();
+    if (!u && window.syncAdminFromSupabase) {
+      await window.syncAdminFromSupabase().catch(() => {});
+      u = findInvestor();
+    }
+    if (!u) {
+      window.showToast('Could not resolve the investor for this deposit - nothing was settled. Refresh the console and retry.', 'error');
+      return;
+    }
 
     // Credit user & activate plan
-    const u = window.valterraAdmin.getUserById(item.userId) || window.valterraAdmin.users.find(usr => usr.email && item.userEmail && usr.email.toLowerCase() === item.userEmail.toLowerCase());
     if (u) {
       const addAmt = Number(item.usdAmount) || 0;
       const isBalanceFunding = (item.fundingMethod === 'balance');
@@ -3536,6 +3547,11 @@ const principalAdd = (isPlanDep || !isBalanceFunding) ? addAmt : 0;
         if (window.renderActiveInvestmentsTable) window.renderActiveInvestmentsTable(u.activeInvestments);
       }
     }
+
+    // The server confirmed the credit above, so only now is the deposit settled.
+    item.status = 'Completed';
+    window.valterraAdmin.saveDeposits(list);
+    await pushPendingTransactionsToSupabase('deposit', item);
 
     if (window.valterraBroadcast) window.valterraBroadcast('action_queue_updated');
 
