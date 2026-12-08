@@ -3544,16 +3544,24 @@
       } catch (e) {}
       if (!adminEmail) adminEmail = 'info@valterracapitals.com';
 
-      const pwd = window.prompt(
-        `Live admin session required to settle.\n\nRe-enter the Supabase password for ${adminEmail}:`
-      );
-      if (pwd && window.ensureAdminSupabaseSession) {
-        await window.ensureAdminSupabaseSession(adminEmail, pwd).catch(() => false);
+      // The console sign-in already authenticated this browser against
+      // Supabase. Adopt that session first; only ask for a password when there
+      // genuinely is no live admin token to settle with.
+      if (window.adoptExistingSupabaseSession) {
+        await window.adoptExistingSupabaseSession(adminEmail).catch(() => false);
       }
       if (!(await hasLiveAdminSession())) {
-        restoreBtn();
-        window.showToast('Live admin session required: sign the console in with your Supabase admin account, then settle again.', 'error');
-        return;
+        const pwd = window.prompt(
+          `Live admin session required to settle.\n\nRe-enter the Supabase password for ${adminEmail}:`
+        );
+        if (pwd && window.ensureAdminSupabaseSession) {
+          await window.ensureAdminSupabaseSession(adminEmail, pwd).catch(() => false);
+        }
+        if (!(await hasLiveAdminSession())) {
+          restoreBtn();
+          window.showToast('Live admin session required: sign the console in with your Supabase admin account, then settle again.', 'error');
+          return;
+        }
       }
     }
     // Resolve the investor BEFORE anything is marked settled. The credit is a

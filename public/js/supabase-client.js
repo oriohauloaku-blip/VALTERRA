@@ -303,6 +303,24 @@
     }
   };
 
+  // The console's own sign-in (admin-service) already authenticated this
+  // browser against Supabase. Reuse that session instead of asking for the
+  // password a second time: the token is what the settle endpoint checks.
+  window.adoptExistingSupabaseSession = async function (email) {
+    if (!isConfigured()) return false;
+    try {
+      const session = await getValidSession(false);
+      if (!session || !session.access_token) return false;
+      const sessionEmail = String((session.user && session.user.email) || '').trim().toLowerCase();
+      if (email && sessionEmail && sessionEmail !== String(email).trim().toLowerCase()) return false;
+      const profile = await window.sbGetProfile(session.user.id);
+      if (!profile || profile.is_admin !== true) return false;
+      return true;
+    } catch (e) {
+      return false;
+    }
+  };
+
   function clearSupabaseAuthStorage() {
     try {
       if (typeof window === 'undefined') return;
@@ -690,6 +708,12 @@
         if (!email || String(current.user.email || '').toLowerCase() === String(email).trim().toLowerCase()) {
           return true;
         }
+      }
+      // No password supplied: adopt the session the console already signed in
+      // with, if it is a live admin session for this account.
+      if (!password) {
+        if (window.adoptExistingSupabaseSession && await window.adoptExistingSupabaseSession(email)) return true;
+        return false;
       }
       const res = await window.sbSignIn(email, password);
       if (res && res.success && res.profile && res.profile.is_admin === true) return true;
