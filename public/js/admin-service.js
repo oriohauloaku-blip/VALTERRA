@@ -2815,10 +2815,10 @@
         </td>
         <td>
           <div style="display:flex; gap:0.35rem;">
-            <button class="adm-btn-primary adm-btn-sm" style="padding:0.25rem 0.6rem; font-size:0.75rem; font-weight:700;" onclick="window.approveDeposit('${d.id}')" title="Approve & Activate Live Yield">
+            <button type="button" class="adm-btn-primary adm-btn-sm adm-settle-btn" data-settle-id="${d.id}" style="padding:0.25rem 0.6rem; font-size:0.75rem; font-weight:700; cursor:pointer;" onclick="window.approveDeposit('${d.id}', this)" title="Approve & Activate Live Yield">
               <i class="fas fa-check"></i> Settle
             </button>
-            <button class="adm-btn-secondary adm-btn-sm adm-btn-danger" style="padding:0.25rem 0.5rem; font-size:0.75rem;" onclick="window.rejectDeposit('${d.id}')" title="Decline Deposit">
+            <button type="button" class="adm-btn-secondary adm-btn-sm adm-btn-danger" style="padding:0.25rem 0.5rem; font-size:0.75rem; cursor:pointer;" onclick="window.rejectDeposit('${d.id}')" title="Decline Deposit">
               <i class="fas fa-xmark"></i>
             </button>
           </div>
@@ -2853,10 +2853,10 @@
         </td>
         <td>
           <div style="display:flex; gap:0.35rem;">
-            <button class="adm-btn-success adm-btn-sm" style="padding:0.25rem 0.6rem; font-size:0.75rem; font-weight:700;" onclick="window.approveWithdrawal('${w.id}')" title="Release Payout">
+            <button type="button" class="adm-btn-success adm-btn-sm" style="padding:0.25rem 0.6rem; font-size:0.75rem; font-weight:700; cursor:pointer;" onclick="window.approveWithdrawal('${w.id}')" title="Release Payout">
               <i class="fas fa-paper-plane"></i> Release
             </button>
-            <button class="adm-btn-secondary adm-btn-sm adm-btn-danger" style="padding:0.25rem 0.5rem; font-size:0.75rem;" onclick="window.rejectWithdrawal('${w.id}')" title="Decline Payout">
+            <button type="button" class="adm-btn-secondary adm-btn-sm adm-btn-danger" style="padding:0.25rem 0.5rem; font-size:0.75rem; cursor:pointer;" onclick="window.rejectWithdrawal('${w.id}')" title="Decline Payout">
               <i class="fas fa-ban"></i>
             </button>
           </div>
@@ -3417,13 +3417,13 @@
         <td>
           ${isPending ? `
             <div style="display:flex; gap:0.35rem;">
-              <button class="adm-btn-primary adm-btn-sm" style="padding:0.25rem 0.55rem; font-size:0.75rem;" onclick="window.approveDeposit('${d.id}')" title="Approve & Settle">
+              <button type="button" class="adm-btn-primary adm-btn-sm adm-settle-btn" data-settle-id="${d.id}" style="padding:0.25rem 0.55rem; font-size:0.75rem; cursor:pointer;" onclick="window.approveDeposit('${d.id}', this)" title="Approve & Settle">
                 <i class="fas fa-check"></i> Settle
               </button>
-              <button class="adm-btn-secondary adm-btn-sm adm-btn-danger" style="padding:0.25rem 0.45rem; font-size:0.75rem;" onclick="window.rejectDeposit('${d.id}')" title="Reject Deposit">
+              <button type="button" class="adm-btn-secondary adm-btn-sm adm-btn-danger" style="padding:0.25rem 0.45rem; font-size:0.75rem; cursor:pointer;" onclick="window.rejectDeposit('${d.id}')" title="Reject Deposit">
                 <i class="fas fa-xmark"></i>
               </button>
-              <button class="adm-btn-secondary adm-btn-sm adm-btn-danger" style="padding:0.25rem 0.45rem; font-size:0.75rem;" onclick="window.deleteAdminDeposit('${d.id}')" title="Delete permanently">
+              <button type="button" class="adm-btn-secondary adm-btn-sm adm-btn-danger" style="padding:0.25rem 0.45rem; font-size:0.75rem; cursor:pointer;" onclick="window.deleteAdminDeposit('${d.id}')" title="Delete permanently">
                 <i class="fas fa-trash"></i>
               </button>
             </div>
@@ -3487,11 +3487,42 @@
     window.showToast('✅ Pending Action Queue successfully reset & synchronized.', 'success');
   };
 
-  window.approveDeposit = async function(depId) {
+  window.approveDeposit = async function(depId, btnEl) {
+    // A click must never be silent: show a busy state on the button that was
+    // pressed and always end with either a settle or a visible reason.
+    const settleBtn = btnEl || document.querySelector(`.adm-settle-btn[data-settle-id="${depId}"]`);
+    const restoreBtn = () => {
+      if (!settleBtn) return;
+      settleBtn.disabled = false;
+      settleBtn.style.opacity = '';
+      settleBtn.style.cursor = 'pointer';
+      if (settleBtn.dataset.originalHtml) settleBtn.innerHTML = settleBtn.dataset.originalHtml;
+    };
+    if (settleBtn) {
+      if (!settleBtn.dataset.originalHtml) settleBtn.dataset.originalHtml = settleBtn.innerHTML;
+      settleBtn.disabled = true;
+      settleBtn.style.opacity = '0.7';
+      settleBtn.style.cursor = 'progress';
+      settleBtn.innerHTML = '<i class="fas fa-circle-notch fa-spin"></i> Settling…';
+    }
+
     const list = window.valterraAdmin.getAllDeposits();
-    const item = list.find(d => d.id === depId);
-    if (!item) return;
+    let item = list.find(d => d.id === depId);
+    if (!item && window.syncAdminFromSupabase) {
+      // The queue can be showing a row the console has not pulled into its
+      // in-memory list yet. Pull once, then look again before giving up.
+      await window.syncAdminFromSupabase().catch(() => {});
+      item = window.valterraAdmin.getAllDeposits().find(d => d.id === depId);
+    }
+    if (!item) {
+      restoreBtn();
+      window.showToast(`Deposit ${depId} is no longer in the queue - it may have been settled or removed. Refreshing.`, 'info');
+      if (window.renderOverviewPendingSettlements) window.renderOverviewPendingSettlements();
+      if (window.renderAdminDepositsTable) window.renderAdminDepositsTable();
+      return;
+    }
     if (item.status === 'Completed') {
+      restoreBtn();
       window.showToast('This deposit has already been approved.', 'info');
       return;
     }
@@ -3520,6 +3551,7 @@
         await window.ensureAdminSupabaseSession(adminEmail, pwd).catch(() => false);
       }
       if (!(await hasLiveAdminSession())) {
+        restoreBtn();
         window.showToast('Live admin session required: sign the console in with your Supabase admin account, then settle again.', 'error');
         return;
       }
@@ -3536,6 +3568,7 @@
       u = findInvestor();
     }
     if (!u) {
+      restoreBtn();
       window.showToast('Could not resolve the investor for this deposit - nothing was settled. Refresh the console and retry.', 'error');
       return;
     }
@@ -3663,6 +3696,7 @@ const principalAdd = (isPlanDep || !isBalanceFunding) ? addAmt : 0;
         item.status = 'Pending';
         window.valterraAdmin.saveDeposits(list);
         await pushPendingTransactionsToSupabase('deposit', item).catch(function () {});
+        restoreBtn();
         window.showToast('Settlement rejected by the server - the deposit is still pending.', 'error');
         window.renderAdminDepositsTable();
         window.renderOverviewPendingSettlements();
@@ -4519,6 +4553,23 @@ const principalAdd = (isPlanDep || !isBalanceFunding) ? addAmt : 0;
       return list.some(item => item && item.toLowerCase() === clean);
     };
     window.valterraAdmin.getDeletedUserIds = getDeletedUserIds;
+  }
+
+  // Safety net for the Settle control: a delegated listener on the queue and
+  // deposit tables, so the button still settles if an inline handler is ever
+  // stripped (sanitizer, hydration, or a re-render that drops the attribute).
+  if (typeof document !== 'undefined' && document.addEventListener) {
+    document.addEventListener('click', function (ev) {
+      const btn = ev.target && ev.target.closest ? ev.target.closest('.adm-settle-btn') : null;
+      if (!btn) return;
+      const depId = btn.getAttribute('data-settle-id');
+      if (!depId) return;
+      // approveDeposit disables the button synchronously, so a disabled button
+      // here means the inline onclick already took this click.
+      if (btn.disabled) return;
+      ev.preventDefault();
+      if (typeof window.approveDeposit === 'function') window.approveDeposit(depId, btn);
+    });
   }
 
   // Auto-initialize admin panel if active hash is admin, and hydrate live wallets from Supabase
