@@ -260,12 +260,20 @@ ctx.clearRect(0, 0, w, h);
       if (pageId === 'verify-email') {
         setTimeout(() => {
           const targetEl = document.getElementById('verifyEmailDisplay');
-          const storedPending = sessionStorage.getItem('valterra_pending_email') ||
-                                (window.investorState?.user?.email) ||
-                                (window.valterraAdmin?.getActiveUser ? window.valterraAdmin.getActiveUser()?.email : '') ||
-                                '';
-          if (targetEl && storedPending) {
-            targetEl.innerText = storedPending;
+          let storedPending = '';
+          try {
+            storedPending = sessionStorage.getItem('valterra_pending_email') || '';
+            if (!storedPending) {
+              const raw = sessionStorage.getItem('valterra_pending_verification');
+              if (raw) storedPending = JSON.parse(raw)?.email || '';
+            }
+          } catch (e) {}
+          storedPending = storedPending ||
+                          (window.investorState?.user?.email) ||
+                          (window.valterraAdmin?.getActiveUser ? window.valterraAdmin.getActiveUser()?.email : '') ||
+                          '';
+          if (targetEl) {
+            targetEl.innerText = storedPending || 'your registered email address';
           }
         }, 40);
       }

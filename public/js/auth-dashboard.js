@@ -928,7 +928,14 @@ const portEl = document.getElementById('dashPortfolioVal');
           signupSessionToken = sbRes.session?.access_token || null;
         }
       } catch (sbErr) {
-        console.warn('Registration notice:', sbErr);
+        // A thrown registration call means no account exists. Stop here rather
+        // than showing the verification screen for an account never created.
+        console.error('Registration failed:', sbErr);
+        window.showToast(
+          'We could not create your account: ' + ((sbErr && sbErr.message) || 'network error') + '. Please try again.',
+          'error'
+        );
+        return false;
       }
     }
 
@@ -1037,16 +1044,19 @@ const portEl = document.getElementById('dashPortfolioVal');
     investorState.user.verification_status = 'pending';
     investorState.user.isLoggedIn = false;
 
-    // Store pending verification context strictly in per-tab sessionStorage
-    sessionStorage.setItem('valterra_pending_verification', JSON.stringify({
-      id: assignedUserId,
-      name: name,
-      email: email,
-      phone: phone,
-      country: country,
-      tier: selectedPlan
-    }));
-    sessionStorage.setItem('valterra_pending_email', email);
+    // Store pending verification context for this tab so the verification
+    // screen can name the address the confirmation link was sent to.
+    try {
+      sessionStorage.setItem('valterra_pending_verification', JSON.stringify({
+        id: assignedUserId,
+        name: name,
+        email: email,
+        phone: phone,
+        country: country,
+        tier: selectedPlan
+      }));
+      sessionStorage.setItem('valterra_pending_email', email);
+    } catch (e) {}
 
     // Explicitly guarantee user is NOT authenticated after signup
     sessionStorage.removeItem('valterra_session_active');
@@ -1086,7 +1096,9 @@ const portEl = document.getElementById('dashPortfolioVal');
         window.valterraAdmin.setStoredUserInvestments(assignedUserId, email, initialInvestments);
       }
 
-      window.valterraAdmin.setActiveUserId(null);
+      if (window.valterraAdmin.setActiveUserId) {
+        window.valterraAdmin.setActiveUserId(null);
+      }
     }
 
     // Mark account as pending verification in the live database before terminating the signup session.
@@ -1138,15 +1150,23 @@ const portEl = document.getElementById('dashPortfolioVal');
 
 
     // Dispatch 6-digit cryptographic verification token via SMTP service
-    if (window.valterraSMTP && window.valterraSMTP.sendActivationEmail) {
-      window.valterraSMTP.sendActivationEmail(name, email);
+    try {
+      if (window.valterraSMTP && window.valterraSMTP.sendActivationEmail) {
+        window.valterraSMTP.sendActivationEmail(name, email);
+      }
+    } catch (e) {
+      console.warn('Activation email dispatch notice:', e);
     }
 
-    if (window.renderActiveInvestmentsTable) {
-      window.renderActiveInvestmentsTable(initialInvestments);
-    }
+    try {
+      if (window.renderActiveInvestmentsTable) {
+        window.renderActiveInvestmentsTable(initialInvestments);
+      }
+    } catch (e) {}
 
-    // Clean navigation directly to verify-email without popup notification
+    // Clean navigation directly to verify-email without popup notification.
+    // This must always run: the account exists at this point, so leaving the
+    // user on the signup form would look like the registration failed.
     window.navigateTo('verify-email');
 
     if (window.pendingInvestment) {
