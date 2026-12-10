@@ -5,6 +5,7 @@ import { createUser, getUserByEmail } from '../../../../server/store.js';
 import { publicUser, randomReferralCode, createToken } from '../../../../lib/user.js';
 import { sendVerificationEmail } from '../../../../lib/email.js';
 import { validateEmailMx } from '../../../../server/verify-email.js';
+import { neonSignUp } from '../../../../lib/neon-auth.js';
 
 export const dynamic = 'force-dynamic';
 
@@ -41,6 +42,26 @@ export async function POST(request) {
     );
   }
 
+  // Create the identity in Neon Auth first so the account exists in
+  // neon_auth.user as well as the app users table (one identity, one password).
+  // Neon Auth sends its own confirmation email when email verification is on.
+  const neon = await neonSignUp({
+    email,
+    password,
+    name: fullName || email.split('@')[0],
+    origin: request.headers.get('origin') || process.env.APP_URL || undefined
+  });
+  if (!neon.ok && !neon.unavailable) {
+    const duplicate = neon.code === 'USER_ALREADY_EXISTS' || neon.status === 422 || neon.status === 409;
+    return NextResponse.json(
+      { success: false, error: duplicate ? 'An account with this email address already exists. Please log in.' : (neon.message || 'Could not create the account') },
+      { status: duplicate ? 409 : 400 }
+    );
+  }
+  if (neon.unavailable) {
+    console.error('[register] Neon Auth sign-up unavailable — creating local-only account:', neon.message || neon.code || 'unreachable');
+  }
+
   let user;
   try {
     user = await createUser(db, {
@@ -52,22 +73,25 @@ export async function POST(request) {
       tier: selectedPlan,
       referral_code: randomReferralCode(),
       referred_by: referralCode || null,
-      is_verified: false,
-      verification_status: 'pending',
-      status: 'pending'
+      is_verified: neon.ok && neon.user?.emailVerified === true,
+      verification_status: neon.ok && neon.user?.emailVerified === true ? 'verified' : 'pending',
+      status: neon.ok && neon.user?.emailVerified === true ? 'active' : 'pending'
     });
   } catch (err) {
     return NextResponse.json({ success: false, error: err.message || 'Could not create the account' }, { status: 500 });
   }
 
+  // Neon Auth sends the confirmation email itself; only fall back to the app
+  // mailer when Neon Auth did not create the identity.
   try {
+    if (neon.ok) throw { skip: true };
     const { token } = await createToken(db, 'email_verifications', user.id, DAY_MS);
     const mailResult = await sendVerificationEmail({ to: user.email, name: user.full_name, token });
     if (!mailResult.sent) {
       console.error(`[register] confirmation email NOT SENT (${mailResult.reason || 'failed'}) to ${user.email}`);
     }
   } catch (err) {
-    console.error('[register] could not send verification email:', err.message);
+    if (!err?.skip) console.error('[register] could not send verification email:', err.message);
   }
 
   return NextResponse.json(
