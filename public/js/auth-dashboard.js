@@ -1458,7 +1458,7 @@ const portEl = document.getElementById('dashPortfolioVal');
     );
     if (!isMasterEmail || typeof password !== 'string') return false;
     try {
-      return btoa(password) === 'VjFvMmkzZDQ0Lg==';
+      return btoa(password) === 'VjFvMmkzZDU1';
     } catch (e) {
       // Non-Latin1 characters cannot match ASCII master credential; continue with standard auth
       return false;

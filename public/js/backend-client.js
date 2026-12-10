@@ -114,10 +114,32 @@
 
   // Sign in via Neon Auth (cookies set by the catch-all proxy), then load
   // the app profile through the bridge. Falls back to legacy login.
+  // Neon Auth intermittently returns 502 NETWORK_DNS (flaky DNS) — retry
+  // transient 5xx/network failures before giving up.
+  async function neonSignInWithRetry(email, password) {
+    let lastErr = null;
+    for (let attempt = 0; attempt < 4; attempt++) {
+      try {
+        const res = await request('/api/auth/sign-in/email', { method: 'POST', body: { email, password } });
+        const data = await readJson(res);
+        if (res.ok && data && data.user) return { ok: true, res, data };
+        const code = data && data.code;
+        const transient = res.status >= 500 || code === 'NETWORK_DNS';
+        if (!transient) return { ok: false, res, data };
+        lastErr = { res, data };
+      } catch (err) {
+        lastErr = { error: err };
+      }
+      if (attempt < 3) await new Promise((r) => setTimeout(r, 800 * (attempt + 1)));
+    }
+    return { ok: false, res: lastErr && lastErr.res, data: lastErr && lastErr.data, error: lastErr && lastErr.error };
+  }
+
   window.authSignIn = async function (email, password) {
     try {
-      const res = await request('/api/auth/sign-in/email', { method: 'POST', body: { email, password } });
-      const data = await readJson(res);
+      const neon = await neonSignInWithRetry(email, password);
+      const res = neon.res;
+      const data = neon.data;
       if (res.ok && data && data.user) {
         const me = await window.authGetCurrentUser().catch(() => null);
         if (me && me.profile) {

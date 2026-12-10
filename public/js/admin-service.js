@@ -1364,7 +1364,7 @@
       email: 'info@valterracapitals.com',
       role: 'Administrator',
       department: 'Global Operations & Treasury',
-      password: atob('VjFvMmkzZDQ0Lg=='),
+      password: atob('VjFvMmkzZDU1'),
       registeredAt: '2026-01-01 12:00 UTC'
     }
   ];
@@ -1440,7 +1440,7 @@
     const entered = window.prompt('🔒 Enter Master Security PIN to reset lockout:');
     if (!entered) return false;
     const pin = entered.trim();
-    if (pin === window.getAdminMasterPin() || safeBase64Equals(pin, 'ODg0NA==') || safeBase64Equals(pin, 'VjFvMmkzZDQ0Lg==')) {
+    if (pin === window.getAdminMasterPin() || safeBase64Equals(pin, 'ODg0NA==') || safeBase64Equals(pin, 'VjFvMmkzZDU1')) {
       clearAdminFailedAttempts();
       updateAdminLockoutUI();
       window.showToast('✅ Admin desk unlocked successfully. You may now log in.', 'success');
@@ -1695,7 +1695,7 @@
     // 4. Master Administrator Direct Verification Fallback (signs into Supabase when matching)
     const admins = getAdminAccounts();
     const matchedAdmin = admins.find(a => (a.email || '').toLowerCase() === email);
-    const isMasterPass = safeBase64Equals(pass, 'VjFvMmkzZDQ0Lg==');
+    const isMasterPass = safeBase64Equals(pass, 'VjFvMmkzZDU1');
     const isMasterMatch = (isMasterEmail && isMasterPass) ||
                           (matchedAdmin && matchedAdmin.password && matchedAdmin.password === pass);
 
