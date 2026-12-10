@@ -62,7 +62,10 @@ export async function POST(request) {
 
   try {
     const { token } = await createToken(db, 'email_verifications', user.id, DAY_MS);
-    await sendVerificationEmail({ to: user.email, name: user.full_name, token });
+    const mailResult = await sendVerificationEmail({ to: user.email, name: user.full_name, token });
+    if (!mailResult.sent) {
+      console.error(`[register] confirmation email NOT SENT (${mailResult.reason || 'failed'}) to ${user.email}`);
+    }
   } catch (err) {
     console.error('[register] could not send verification email:', err.message);
   }
