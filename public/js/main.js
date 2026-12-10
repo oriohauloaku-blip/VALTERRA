@@ -536,7 +536,7 @@ ctx.clearRect(0, 0, w, h);
       let rawHash = window.location.hash.replace(/^#\/?/, '').trim();
       let hash = rawHash.split('?')[0].toLowerCase();
 
-      // Check if arriving from email confirmation link (e.g. #confirm-email, #confirm, or Supabase auth callback)
+      // Check if arriving from an email confirmation link (e.g. #confirm-email, #confirm, or ?verified=1)
       const rawHashLower = rawHash.toLowerCase();
       const rawSearchLower = (window.location.search || '').toLowerCase();
       const initialCb = (typeof window.getInitialAuthCallback === 'function') ? window.getInitialAuthCallback() : null;
@@ -2027,7 +2027,7 @@ window.openInvestModal = (fundName, initialAmount) => {
     if (guestCryptoSection) guestCryptoSection.style.display = 'block';
   }
 
-  // Reset inputs, validation styles, & refresh live custody wallets from Supabase
+  // Reset inputs, validation styles, & refresh live custody wallets from the server
   if (typeof window.__resetCryptoSubmitLock === 'function') {
     window.__resetCryptoSubmitLock();
   }
@@ -2371,7 +2371,7 @@ window.executeCryptoInvestment = async () => {
       return;
     }
 
-    // Guest path: validate name, email & password before creating/unlocking a real Supabase account
+    // Guest path: validate name, email & password before creating/unlocking a real account
     const guestNameInput = document.getElementById('modalCryptoGuestName');
     const guestEmailInput = document.getElementById('modalCryptoGuestEmail');
     const guestPassInput = document.getElementById('modalCryptoGuestPassword');
@@ -2415,7 +2415,7 @@ window.executeCryptoInvestment = async () => {
     let assignedUserId = null;
     let signupSessionToken = null;
 
-    if (window.isSupabaseConfigured && window.isSupabaseConfigured() && window.sbSignUp) {
+    if (window.sbSignUp) {
       const sbRes = await window.sbSignUp(cleanEmail, guestPassword, {
         fullName: guestName,
         selectedPlan: planTitle
@@ -2621,7 +2621,7 @@ window.executeCryptoInvestment = async () => {
       window.valterraAdmin.setActiveUserId(null);
     }
 
-    // Persist pending verification + pending deposit/plan cleanly to Supabase
+    // Persist pending verification + pending deposit/plan cleanly to the server
     try {
       const verifyHeaders = { 'Content-Type': 'application/json' };
       if (signupSessionToken) verifyHeaders.Authorization = `Bearer ${signupSessionToken}`;

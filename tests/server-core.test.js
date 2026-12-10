@@ -11,6 +11,7 @@ import {
   getServerConfig,
   HttpError
 } from '../server/core.js';
+import { createFakeDb } from './helpers/fake-db.js';
 
 const alice = { id: 'aaaaaaaa-0000-0000-0000-000000000001', email: 'alice@example.com', isAdmin: false };
 const bob = { id: 'bbbbbbbb-0000-0000-0000-000000000002', email: 'bob@example.com', isAdmin: false };
@@ -120,100 +121,60 @@ test('admin-users: public sign-up cannot set balance or verification', () => {
   throwsStatus(() => authorizeAdminUsersRequest('POST', { action: 'create', email: 'x@example.com' }, null), 400);
 });
 
-test('missing service key fails closed', () => {
-  throwsStatus(() => getServerConfig({}), 500);
+test('getServerConfig always yields a usable db handle', () => {
+  const fake = createFakeDb();
+  assert.equal(getServerConfig({}, fake.db).db, fake.db, 'an injected db is used as-is');
+  // Without an injected handle the module-level pool is used; it must exist.
+  assert.ok(getServerConfig({}).db, 'a default db handle is always present');
 });
 
-test('mutatePlatformState retries instead of overwriting a concurrent write', async () => {
-  // Fake PostgREST row with compare-and-swap on updated_at.
-  let row = { address: JSON.stringify({ platformDeposits: [] }), updated_at: '2026-01-01T00:00:00.000Z' };
-  let interfereOnce = true;
-  const fakeFetch = async (url, init = {}) => {
-    const method = init.method || 'GET';
-    if (method === 'GET') {
-      return new Response(JSON.stringify([row]), { status: 200 });
-    }
-    if (method === 'PATCH') {
-      if (interfereOnce) {
-        // Another device writes between our read and our write.
-        interfereOnce = false;
-        const other = JSON.parse(row.address);
-        other.platformDeposits.unshift({ id: 'DEP-OTHER' });
-        row = { address: JSON.stringify(other), updated_at: '2026-01-01T00:00:00.500Z' };
-      }
-      const expected = decodeURIComponent(/updated_at=eq\.([^&]+)/.exec(url)[1]);
-      if (expected !== row.updated_at) return new Response('[]', { status: 200 });
-      const body = JSON.parse(init.body);
-      row = { address: body.address, updated_at: body.updated_at };
-      return new Response(JSON.stringify([row]), { status: 200 });
-    }
-    throw new Error('unexpected ' + method);
-  };
+test('mutatePlatformState reads the committed state on every call', async () => {
+  const fake = createFakeDb({ platform_state: { platformDeposits: [] } });
 
-  const cfg = { url: 'http://fake', serviceKey: 'k' };
-  await mutatePlatformState(cfg, (s) => applyOperation(s, { op: 'upsertDeposit', record: dep('DEP-MINE') }, alice), fakeFetch);
-  const ids = JSON.parse(row.address).platformDeposits.map((d) => d.id).sort();
+  // Sequential writers (the production path: `select ... for update` serialises
+  // them) must each see the previous commit, never a stale snapshot.
+  await mutatePlatformState(fake.db, (s) => applyOperation(s, { op: 'upsertDeposit', record: dep('DEP-MINE') }, alice));
+  await mutatePlatformState(fake.db, (s) => applyOperation(s, { op: 'upsertDeposit', record: dep('DEP-OTHER') }, bob));
+
+  const ids = fake.platformState.platformDeposits.map((d) => d.id).sort();
   assert.deepEqual(ids, ['DEP-MINE', 'DEP-OTHER']);
+  assert.equal(fake.platformVersion, 3, 'one insert plus two version bumps');
 });
 
-test('listAdminUsersWithAuthSync promotes confirmed emails while preserving manual/bypassed pending users', async () => {
+test('a mutator that throws leaves the stored state untouched', async () => {
+  const fake = createFakeDb({ platform_state: { platformDeposits: [{ id: 'DEP-KEEP' }] } });
+  await assert.rejects(
+    mutatePlatformState(fake.db, (s) => {
+      s.platformDeposits.push({ id: 'DEP-GHOST' });
+      throw new Error('boom');
+    }),
+    /boom/
+  );
+  assert.deepEqual(fake.platformState.platformDeposits.map((d) => d.id), ['DEP-KEEP']);
+});
+
+test('listAdminUsersWithAuthSync promotes a verified user whose status is still pending', async () => {
   const confirmedId = 'dddddddd-0000-0000-0000-000000000004';
-  const bypassedId = 'eeeeeeee-0000-0000-0000-000000000005';
-  const manualId = 'ffffffff-0000-0000-0000-000000000006';
+  const pendingId = 'eeeeeeee-0000-0000-0000-000000000005';
+  const adminId = 'ffffffff-0000-0000-0000-000000000006';
 
-  const profiles = [
-    { id: confirmedId, email: 'confirmed@example.com', is_admin: false, is_verified: false, verification_status: 'pending', status: 'pending review' },
-    { id: bypassedId, email: 'bypassed@example.com', is_admin: false, is_verified: false, verification_status: 'pending', status: 'pending' },
-    { id: manualId, email: 'manual@example.com', is_admin: false, is_verified: false, verification_status: 'pending', status: 'pending' }
-  ];
-  const authUsers = [
-    { id: confirmedId, email: 'confirmed@example.com', email_confirmed_at: '2026-12-02T14:00:00Z', user_metadata: { email_verified: true } },
-    { id: bypassedId, email: 'bypassed@example.com', email_confirmed_at: '2026-12-02T14:00:00Z', user_metadata: { email_confirm_bypassed: true } },
-    { id: manualId, email: 'manual@example.com', email_confirmed_at: '2026-12-02T14:00:00Z', user_metadata: { manual_verification_override: 'pending' } }
-  ];
-  let platformRow = { address: JSON.stringify({ userVerifications: { [confirmedId]: false } }), updated_at: '2026-12-02T00:00:00.000Z' };
-  const patchedProfiles = [];
+  const fake = createFakeDb({
+    users: [
+      { id: confirmedId, email: 'confirmed@example.com', is_admin: false, is_verified: true, verification_status: 'verified', status: 'pending review' },
+      { id: pendingId, email: 'pending@example.com', is_admin: false, is_verified: false, verification_status: 'pending', status: 'pending' },
+      { id: adminId, email: 'admin@example.com', is_admin: true, is_verified: true, verification_status: 'verified', status: 'pending' }
+    ]
+  });
 
-  const fakeFetch = async (url, init = {}) => {
-    const method = (init.method || 'GET').toUpperCase();
-    const u = String(url);
-    if (u.includes('/rest/v1/profiles') && method === 'GET') {
-      return new Response(JSON.stringify(profiles.map((p) => ({ ...p }))), { status: 200 });
-    }
-    if (u.includes('/auth/v1/admin/users') && method === 'GET') {
-      return new Response(JSON.stringify({ users: authUsers }), { status: 200 });
-    }
-    if (u.includes('/rest/v1/profiles') && method === 'PATCH') {
-      const id = decodeURIComponent(/id=eq\.([^&]+)/.exec(u)[1]);
-      patchedProfiles.push({ id, body: JSON.parse(init.body) });
-      return new Response('[]', { status: 200 });
-    }
-    if (u.includes('/rest/v1/system_wallets') && method === 'GET') {
-      return new Response(JSON.stringify([platformRow]), { status: 200 });
-    }
-    if (u.includes('/rest/v1/system_wallets') && method === 'PATCH') {
-      const b = JSON.parse(init.body);
-      platformRow = { address: b.address, updated_at: b.updated_at };
-      return new Response(JSON.stringify([platformRow]), { status: 200 });
-    }
-    throw new Error(`unexpected ${method} ${u}`);
-  };
-
-  const result = await listAdminUsersWithAuthSync({ url: 'http://fake', serviceKey: 'k' }, fakeFetch);
+  const result = await listAdminUsersWithAuthSync(fake.db);
   const byId = Object.fromEntries(result.map((u) => [u.id, u]));
 
-  assert.equal(byId[confirmedId].is_verified, true);
-  assert.equal(byId[confirmedId].verification_status, 'verified');
-  assert.equal(byId[confirmedId].status, 'active');
+  assert.equal(byId[confirmedId].status, 'active', 'a verified user is promoted out of pending');
+  assert.equal(byId[pendingId].status, 'pending', 'an unverified user is left alone');
+  assert.equal(byId[adminId].status, 'pending', 'administrators are never rewritten');
 
-  assert.equal(byId[bypassedId].is_verified, false);
-  assert.equal(byId[bypassedId].verification_status, 'pending');
-  assert.equal(byId[manualId].is_verified, false);
-  assert.equal(byId[manualId].verification_status, 'pending');
-
-  assert.equal(patchedProfiles.length, 1);
-  assert.equal(patchedProfiles[0].id, confirmedId);
-  assert.equal(JSON.parse(platformRow.address).userVerifications[confirmedId], true);
+  const stored = fake.tables.users.find((u) => u.id === confirmedId);
+  assert.equal(stored.status, 'active', 'the promotion is persisted');
 });
 
 test('tombstoning a user purges all owned deposits, withdrawals, investments, transactions, and verifications', () => {
@@ -238,60 +199,54 @@ test('tombstoning a user purges all owned deposits, withdrawals, investments, tr
   assert.equal(state.deletedWithdrawals.includes('WD-A'), true);
 });
 
-test('purgeUserEverywhere deletes Auth, database tables, queue rows, and PLATFORM_STATE entries', async () => {
-  const deletedUrls = [];
-  let platformRow = {
-    address: JSON.stringify({
-      platformDeposits: [{ id: 'DEP-A', userId: alice.id, userEmail: alice.email }],
-      pendingDeposits: [{ id: 'DEP-A', userId: alice.id, userEmail: alice.email }],
+test('purgeUserEverywhere deletes the user, every owned row, and the PLATFORM_STATE entries', async () => {
+  const fake = createFakeDb({
+    users: [
+      { id: alice.id, email: alice.email, is_admin: false, is_verified: true, verification_status: 'verified', status: 'active' },
+      { id: bob.id, email: bob.email, is_admin: false, is_verified: true, verification_status: 'verified', status: 'active' }
+    ],
+    pending_action_queue: [
+      { id: 'DEP-A', user_id: alice.id, user_email: alice.email, status: 'Pending' },
+      { id: 'DEP-B', user_id: bob.id, user_email: bob.email, status: 'Pending' }
+    ],
+    investments: [{ user_id: alice.id, contract_ref: 'INV-A' }, { user_id: bob.id, contract_ref: 'INV-B' }],
+    transactions: [{ user_id: alice.id, type: 'deposit' }, { user_id: bob.id, type: 'deposit' }],
+    deposits: [{ user_id: alice.id, id: 'DEP-A' }],
+    withdrawals: [{ user_id: alice.id, withdrawal_ref: 'WD-A' }],
+    platform_state: {
+      platformDeposits: [
+        { id: 'DEP-A', userId: alice.id, userEmail: alice.email },
+        { id: 'DEP-B', userId: bob.id, userEmail: bob.email }
+      ],
+      pendingDeposits: [
+        { id: 'DEP-A', userId: alice.id, userEmail: alice.email },
+        { id: 'DEP-B', userId: bob.id, userEmail: bob.email }
+      ],
       platformWithdrawals: [{ id: 'WD-A', userId: alice.id, userEmail: alice.email }],
-      userInvestments: { [alice.id]: [{ id: 'INV-A' }] },
-      userTransactions: { [alice.id]: [{ txid: 'T-A' }] },
-      userVerifications: { [alice.id]: true }
-    }),
-    updated_at: '2026-12-02T00:00:00.000Z'
-  };
+      userInvestments: { [alice.id]: [{ id: 'INV-A' }], [bob.id]: [{ id: 'INV-B' }] },
+      userTransactions: { [alice.id]: [{ txid: 'T-A' }], [bob.id]: [{ txid: 'T-B' }] },
+      userVerifications: { [alice.id]: true, [bob.id]: true }
+    }
+  });
 
-  const fakeFetch = async (url, init = {}) => {
-    const method = (init.method || 'GET').toUpperCase();
-    const u = String(url);
-    if (method === 'DELETE') {
-      deletedUrls.push(u);
-      return new Response('', { status: 204 });
-    }
-    if (u.includes('/rest/v1/system_wallets') && method === 'GET') {
-      return new Response(JSON.stringify([platformRow]), { status: 200 });
-    }
-    if (u.includes('/rest/v1/system_wallets') && method === 'PATCH') {
-      const b = JSON.parse(init.body);
-      platformRow = { address: b.address, updated_at: b.updated_at };
-      return new Response(JSON.stringify([platformRow]), { status: 200 });
-    }
-    return new Response('[]', { status: 200 });
-  };
-
-  const res = await purgeUserEverywhere({ url: 'http://fake', serviceKey: 'k' }, { id: alice.id, email: alice.email }, admin, fakeFetch);
+  const res = await purgeUserEverywhere(fake.db, { id: alice.id, email: alice.email }, admin);
   assert.equal(res.deletedId, alice.id);
   assert.equal(res.deletedEmail, alice.email);
 
-  const requiredTargets = [
-    `/auth/v1/admin/users/${alice.id}`,
-    `/rest/v1/pending_action_queue?user_id=eq.${alice.id}`,
-    `/rest/v1/pending_action_queue?user_email=ilike.${encodeURIComponent(alice.email)}`,
-    `/rest/v1/profiles?id=eq.${alice.id}`,
-    `/rest/v1/deposits?user_id=eq.${alice.id}`,
-    `/rest/v1/investments?user_id=eq.${alice.id}`,
-    `/rest/v1/withdrawals?user_id=eq.${alice.id}`,
-    `/rest/v1/transactions?user_id=eq.${alice.id}`
-  ];
-  for (const target of requiredTargets) {
-    assert.equal(deletedUrls.some((u) => u.endsWith(target)), true, `expected DELETE ${target}`);
-  }
+  assert.equal(fake.tables.users.some((u) => u.id === alice.id), false, 'the user row is gone');
+  assert.equal(fake.tables.users.some((u) => u.id === bob.id), true, 'other users survive');
+  assert.equal(fake.tables.pending_action_queue.some((r) => r.user_id === alice.id), false);
+  assert.equal(fake.tables.pending_action_queue.some((r) => r.user_id === bob.id), true);
+  assert.equal(fake.tables.investments.some((r) => r.user_id === alice.id), false);
+  assert.equal(fake.tables.transactions.some((r) => r.user_id === alice.id), false);
+  assert.equal(fake.tables.deposits.length, 0);
+  assert.equal(fake.tables.withdrawals.length, 0);
 
-  const finalState = JSON.parse(platformRow.address);
-  assert.equal(finalState.platformDeposits.length, 0);
+  const finalState = fake.platformState;
+  assert.deepEqual(finalState.platformDeposits.map((d) => d.id), ['DEP-B']);
   assert.equal(finalState.platformWithdrawals.length, 0);
   assert.equal(finalState.userInvestments[alice.id], undefined);
+  assert.equal(finalState.userInvestments[bob.id][0].id, 'INV-B');
   assert.equal(finalState.userVerifications[alice.id], undefined);
   assert.equal(finalState.deletedUsers.includes(alice.id), true);
 });

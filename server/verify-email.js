@@ -1,9 +1,8 @@
-// Shared email validation and live Supabase verification confirmation handler
-// for /api/verify-email (Vercel and Cloudflare Pages).
+// Shared email validation and verification-state handler for /api/verify-email
+// (Next.js and Cloudflare Pages).
 //
-// Strictly handles syntax/MX validation, initial pending-verification marking on
-// registration, and link-based email confirmation WITHOUT generating any login
-// session, access token, or refresh token.
+// Handles syntax/MX validation, initial pending-verification marking on
+// registration, and confirmation WITHOUT generating any login session.
 
 import {
   getServerConfig,
@@ -14,6 +13,7 @@ import {
   upsertPendingQueueRows,
   HttpError
 } from './core.js';
+import { getUserById, getUserByEmail, updateUser } from './store.js';
 
 const DISPOSABLE_DOMAINS = new Set([
   'mailinator.com', 'mailinator.net', 'mailin8r.com', 'suremail.info', 'spamherelots.com',
@@ -41,144 +41,61 @@ const BLOCKED_USERNAMES = new Set([
 
 const RECENT_SIGNUP_WINDOW_MS = 5 * 60 * 1000;
 
-function serviceHeaders(cfg, extra = {}) {
-  return Object.assign(
-    {
-      apikey: cfg.serviceKey,
-      Authorization: `Bearer ${cfg.serviceKey}`,
-      'Content-Type': 'application/json'
-    },
-    extra
-  );
-}
-
-async function findProfile(cfg, { id, email }, fetchImpl) {
+async function findUser(db, { id, email }) {
   if (id && String(id).length > 20) {
-    const res = await fetchImpl(
-      `${cfg.url}/rest/v1/profiles?id=eq.${encodeURIComponent(id)}&select=id,email,is_admin,status,is_verified,verification_status,created_at`,
-      { headers: serviceHeaders(cfg) }
-    );
-    if (res.ok) {
-      const rows = await res.json().catch(() => []);
-      if (Array.isArray(rows) && rows[0]) return rows[0];
-    }
+    const byId = await getUserById(db, id);
+    if (byId) return byId;
   }
-  if (email) {
-    const clean = String(email).trim().toLowerCase();
-    const res = await fetchImpl(
-      `${cfg.url}/rest/v1/profiles?email=ilike.${encodeURIComponent(clean)}&select=id,email,is_admin,status,is_verified,verification_status,created_at`,
-      { headers: serviceHeaders(cfg) }
-    );
-    if (res.ok) {
-      const rows = await res.json().catch(() => []);
-      if (Array.isArray(rows) && rows[0]) return rows[0];
-    }
-  }
+  if (email) return getUserByEmail(db, email);
   return null;
 }
 
-async function patchProfileVerification(cfg, userId, { isVerified, verificationStatus, status }, fetchImpl) {
-  const fullPatch = {
+async function updateVerificationState({ db, user, isVerified, verificationStatus, status, pendingPlan }) {
+  const cleanEmail = String(user.email || '').trim().toLowerCase();
+  const userId = user.id;
+
+  const patch = {
     is_verified: Boolean(isVerified),
-    verification_status: verificationStatus,
-    updated_at: new Date().toISOString()
+    verification_status: verificationStatus
   };
-  if (status) fullPatch.status = status;
-
-  const res = await fetchImpl(
-    `${cfg.url}/rest/v1/profiles?id=eq.${encodeURIComponent(userId)}`,
-    {
-      method: 'PATCH',
-      headers: serviceHeaders(cfg),
-      body: JSON.stringify(fullPatch)
-    }
-  );
-  if (res.ok) return true;
-
-  // Schema fallback if older database lacks is_verified / verification_status columns
-  const minPatch = { updated_at: fullPatch.updated_at };
-  if (status) minPatch.status = status;
-  const fallbackRes = await fetchImpl(
-    `${cfg.url}/rest/v1/profiles?id=eq.${encodeURIComponent(userId)}`,
-    {
-      method: 'PATCH',
-      headers: serviceHeaders(cfg),
-      body: JSON.stringify(minPatch)
-    }
-  );
-  return fallbackRes.ok;
-}
-
-async function updateVerificationState({ cfg, profile, isVerified, verificationStatus, emailLinkVerified, emailConfirmBypassed, clearManualOverride, status, pendingPlan, fetchImpl }) {
-  const cleanEmail = String(profile.email || '').trim().toLowerCase();
-  const userId = profile.id;
-
-  await patchProfileVerification(cfg, userId, { isVerified, verificationStatus, status }, fetchImpl);
-
-  try {
-    const metadata = {
-      is_verified: Boolean(isVerified),
-      verification_status: verificationStatus,
-      email_link_verified: Boolean(emailLinkVerified)
-    };
-    if (emailConfirmBypassed !== undefined) {
-      metadata.email_confirm_bypassed = Boolean(emailConfirmBypassed);
-    }
-    if (clearManualOverride) {
-      metadata.manual_verification_override = null;
-    }
-    const authPayload = { user_metadata: metadata };
-    // Only mark email_confirm on verification confirmation, never during init_pending,
-    // so Supabase's signup verification link token remains valid until clicked.
-    if (isVerified) {
-      authPayload.email_confirm = true;
-    }
-    await fetchImpl(`${cfg.url}/auth/v1/admin/users/${encodeURIComponent(userId)}`, {
-      method: 'PUT',
-      headers: serviceHeaders(cfg),
-      body: JSON.stringify(authPayload)
-    });
-  } catch (e) {}
+  if (status) patch.status = status;
+  await updateUser(db, userId, patch);
 
   let savedDep = null;
-  await mutatePlatformState(
-    cfg,
-    (current) => {
-      if (!current.userVerifications || typeof current.userVerifications !== 'object') {
-        current.userVerifications = {};
-      }
-      if (userId) {
-        current.userVerifications[userId] = Boolean(isVerified);
-        current.userVerifications[String(userId).toLowerCase()] = Boolean(isVerified);
-      }
-      if (cleanEmail) {
-        current.userVerifications[cleanEmail] = Boolean(isVerified);
-      }
+  await mutatePlatformState(db, (current) => {
+    if (!current.userVerifications || typeof current.userVerifications !== 'object') {
+      current.userVerifications = {};
+    }
+    if (userId) {
+      current.userVerifications[userId] = Boolean(isVerified);
+      current.userVerifications[String(userId).toLowerCase()] = Boolean(isVerified);
+    }
+    if (cleanEmail) {
+      current.userVerifications[cleanEmail] = Boolean(isVerified);
+    }
 
-      if (pendingPlan && typeof pendingPlan === 'object') {
-        const caller = { id: userId, email: cleanEmail, isAdmin: false };
-        if (pendingPlan.initialInvestment && typeof pendingPlan.initialInvestment === 'object') {
-          const inv = Object.assign({}, pendingPlan.initialInvestment, {
-            status: 'Pending Approval',
-            startTimestamp: null,
-            accruedProfit: 0,
-            totalEarned: 0
-          });
-          applyOperation(current, { op: 'setInvestments', investments: [inv] }, caller);
-        }
-        if (pendingPlan.initialTransaction && typeof pendingPlan.initialTransaction === 'object') {
-          applyOperation(current, { op: 'addTransaction', transaction: pendingPlan.initialTransaction }, caller);
-        }
-        if (pendingPlan.pendingDeposit && typeof pendingPlan.pendingDeposit === 'object' && pendingPlan.pendingDeposit.id) {
-          savedDep = applyOperation(current, { op: 'upsertDeposit', record: pendingPlan.pendingDeposit }, caller);
-        }
+    if (pendingPlan && typeof pendingPlan === 'object') {
+      const caller = { id: userId, email: cleanEmail, isAdmin: false };
+      if (pendingPlan.initialInvestment && typeof pendingPlan.initialInvestment === 'object') {
+        const inv = Object.assign({}, pendingPlan.initialInvestment, {
+          status: 'Pending Approval',
+          startTimestamp: null,
+          accruedProfit: 0,
+          totalEarned: 0
+        });
+        applyOperation(current, { op: 'setInvestments', investments: [inv] }, caller);
       }
-    },
-    fetchImpl
-  );
+      if (pendingPlan.initialTransaction && typeof pendingPlan.initialTransaction === 'object') {
+        applyOperation(current, { op: 'addTransaction', transaction: pendingPlan.initialTransaction }, caller);
+      }
+      if (pendingPlan.pendingDeposit && typeof pendingPlan.pendingDeposit === 'object' && pendingPlan.pendingDeposit.id) {
+        savedDep = applyOperation(current, { op: 'upsertDeposit', record: pendingPlan.pendingDeposit }, caller);
+      }
+    }
+  });
 
   if (savedDep && savedDep.id) {
-    await upsertPendingQueueRows(cfg, [formatPendingQueueRow('deposit', savedDep)], fetchImpl);
+    await upsertPendingQueueRows(db, [formatPendingQueueRow('deposit', savedDep)]);
   }
 }
 
@@ -238,46 +155,39 @@ export async function validateEmailMx({ email, fetchImpl = fetch }) {
   return { status: 200, body: { valid: true, email: rawEmail, domain } };
 }
 
-export async function handleVerifyEmail({ method, authorization, body, query, env = {}, fetchImpl = fetch }) {
+export async function handleVerifyEmail({ method, authorization, body, query, env = {}, db = null, fetchImpl = fetch }) {
   const data = body && typeof body === 'object' ? body : {};
   const action = String(data.action || '').trim().toLowerCase();
 
   if (action === 'init_pending' || action === 'confirm') {
     try {
-      const cfg = getServerConfig(env);
+      const cfg = getServerConfig(env, db);
       const email = String(data.email || '').trim().toLowerCase();
       const id = data.id ? String(data.id).trim() : '';
       if (!email && !id) {
         return { status: 400, body: { success: false, error: 'Email or user ID is required.' } };
       }
 
-      const profile = await findProfile(cfg, { id, email }, fetchImpl);
-      if (!profile) {
+      const user = await findUser(cfg.db, { id, email });
+      if (!user) {
         return { status: 404, body: { success: false, error: 'Account profile not found.' } };
       }
-      if (profile.is_admin === true) {
+      if (user.is_admin === true) {
         return { status: 403, body: { success: false, error: 'Administrator accounts cannot be modified through email verification.' } };
       }
 
       if (action === 'init_pending') {
-        const caller = authorization ? await getCaller(cfg, authorization, fetchImpl).catch(() => null) : null;
-        const createdMs = Date.parse(profile.created_at || '');
+        const caller = authorization ? await getCaller(cfg.db, authorization).catch(() => null) : null;
+        const createdMs = Date.parse(user.created_at || '');
         const isFreshSignup = !Number.isNaN(createdMs) && (Date.now() - createdMs) <= RECENT_SIGNUP_WINDOW_MS;
-        const isOwnCaller = Boolean(caller && caller.id === profile.id);
+        const isOwnCaller = Boolean(caller && caller.id === user.id);
         if (!isFreshSignup && !isOwnCaller) {
           return { status: 403, body: { success: false, error: 'Verification pending state can only be initialized for a new registration.' } };
         }
 
-        // Check auth metadata so already link-confirmed accounts are never reverted
-        const authRes = await fetchImpl(`${cfg.url}/auth/v1/admin/users/${encodeURIComponent(profile.id)}`, {
-          headers: serviceHeaders(cfg)
-        });
-        const authUser = authRes.ok ? await authRes.json().catch(() => null) : null;
-        if (authUser && authUser.user_metadata && authUser.user_metadata.email_link_verified === true) {
+        if (user.is_verified === true) {
           return { status: 200, body: { success: true, verified: true } };
         }
-
-        const alreadyConfirmedAtSignup = Boolean(authUser && (authUser.email_confirmed_at || authUser.confirmed_at));
 
         const pendingPlan = (data.pendingDeposit || data.initialInvestment || data.initialTransaction)
           ? {
@@ -288,37 +198,30 @@ export async function handleVerifyEmail({ method, authorization, body, query, en
           : null;
 
         await updateVerificationState({
-          cfg,
-          profile,
+          db: cfg.db,
+          user,
           isVerified: false,
           verificationStatus: 'pending',
-          emailLinkVerified: false,
-          emailConfirmBypassed: alreadyConfirmedAtSignup ? true : undefined,
           status: 'pending',
-          pendingPlan,
-          fetchImpl
+          pendingPlan
         });
         return { status: 200, body: { success: true, verified: false } };
       }
 
-      // action === 'confirm': marks email ownership confirmed WITHOUT creating any login session
+      // action === 'confirm': marks email ownership confirmed WITHOUT creating a session
       await updateVerificationState({
-        cfg,
-        profile,
+        db: cfg.db,
+        user,
         isVerified: true,
         verificationStatus: 'verified',
-        emailLinkVerified: true,
-        emailConfirmBypassed: false,
-        clearManualOverride: true,
-        status: ['pending', 'pending review'].includes(String(profile.status || '').trim().toLowerCase()) ? 'active' : undefined,
-        fetchImpl
+        status: ['pending', 'pending review'].includes(String(user.status || '').trim().toLowerCase()) ? 'active' : undefined
       });
       return {
         status: 200,
         body: {
           success: true,
           verified: true,
-          email: profile.email || email
+          email: user.email || email
         }
       };
     } catch (err) {

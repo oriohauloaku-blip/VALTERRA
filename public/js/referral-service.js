@@ -19,7 +19,7 @@
     }
 
     saveStore() {
-      // Strictly in-memory; persistent referral state lives on Supabase profiles
+      // Strictly in-memory; persistent referral state lives on the user profile
     }
 
     /**
@@ -33,10 +33,10 @@
       const userId = typeof user === 'string' ? user : (user.id || 'CLIENT');
       const userName = typeof user === 'object' ? (user.name || 'Investor') : 'Investor';
 
-      // Prefer explicit referral code from Supabase profile when available
+      // Prefer an explicit referral code from the user profile when available
       const explicitCode = (typeof user === 'object' && user.referralCode) ? user.referralCode : '';
 
-      // Check if code already exists in memory and matches Supabase profile code
+      // Check if code already exists in memory and matches the profile code
       if (this.store[userId] && (!explicitCode || this.store[userId].code === explicitCode)) {
         return this.store[userId];
       }

@@ -30,11 +30,8 @@ export const viewport = {
 export default function RootLayout({ children }) {
   const pub = getPublicEnv(process.env);
   const bootstrapHeadScript = `
-    window.ENV_SUPABASE_URL = ${JSON.stringify(pub.supabaseUrl)};
-    window.ENV_SUPABASE_ANON_KEY = ${JSON.stringify(pub.supabasePublishableKey)};
-    window.NEXT_PUBLIC_SUPABASE_URL = ${JSON.stringify(pub.supabaseUrl)};
-    window.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY = ${JSON.stringify(pub.supabasePublishableKey)};
     window.ENV_RECAPTCHA_SITE_KEY = ${JSON.stringify(pub.recaptchaSiteKey)};
+    window.ENV_APP_URL = ${JSON.stringify(pub.appUrl)};
     try {
       if (sessionStorage.getItem('valterra_admin_session') === 'true') {
         var st = document.createElement('style');
@@ -51,7 +48,6 @@ export default function RootLayout({ children }) {
         <link rel="preconnect" href="https://fonts.googleapis.com" />
         <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="anonymous" />
         <link rel="preconnect" href="https://cdnjs.cloudflare.com" crossOrigin="anonymous" />
-        <link rel="preconnect" href={pub.supabaseUrl} crossOrigin="anonymous" />
         <link
           rel="stylesheet"
           href="https://fonts.googleapis.com/css2?family=Cinzel:wght@400;600;700;800&family=Inter:wght@300;400;500;600;700&family=Playfair+Display:ital,wght@0,400;0,600;0,700;0,900;1,400;1,600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap"

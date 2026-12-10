@@ -38,3 +38,5 @@ Thumbs.db
 .agents/
 skills-lock.json
 
+.neon
+neon-login.log

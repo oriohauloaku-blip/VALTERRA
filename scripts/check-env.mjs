@@ -1,13 +1,16 @@
 #!/usr/bin/env node
 /**
- * Verifies the server-side Supabase config that deposit settlement depends on.
+ * Verifies the server-side configuration the platform needs at runtime.
  *
  *   npm run check:env
  *
- * Settlement (POST /api/admin-users { action: 'approve_deposit' }) runs with the
- * service_role key. Without it getServerConfig() throws and every settle returns
- * 500 "Server is not configured", so the deposit stays Pending and no balance is
- * credited. This script fails loudly instead of letting that surface mid-settle.
+ * Checks, in order:
+ *   1. DATABASE_URL is present and reachable (a real `select 1`).
+ *   2. The schema has been migrated (users / platform_state exist).
+ *   4. SMTP is either configured or explicitly absent (links then log to console).
+ *
+ * Exits non-zero on the first hard failure so a broken deploy fails loudly
+ * instead of surfacing mid-settlement.
  */
 import { readFileSync, existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -36,71 +39,91 @@ function readEnvFile(file) {
 const fileEnv = readEnvFile(join(root, '.env'));
 const env = { ...fileEnv, ...process.env };
 
-const url = String(
-  env.NEXT_PUBLIC_SUPABASE_URL || env.VITE_SUPABASE_URL || env.SUPABASE_URL || ''
-).trim().replace(/\/rest\/v1\/?$/, '').replace(/\/+$/, '');
-const serviceKey = String(env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
-
 const fail = (msg, hint) => {
-  console.error(`\n  ✗ ${msg}`);
-  if (hint) console.error(`    ${hint}`);
+  console.error(`\n ✗ ${msg}`);
+  if (hint) console.error(`   ${hint}`);
   console.error('');
   process.exit(1);
 };
 
-if (!url) fail('Supabase URL is missing.', 'Set NEXT_PUBLIC_SUPABASE_URL in .env');
+const warn = (msg, hint) => {
+  console.warn(`\n ! ${msg}`);
+  if (hint) console.warn(`   ${hint}`);
+};
 
-if (!serviceKey) {
+// ---------------------------------------------------------------- database
+const databaseUrl = String(env.DATABASE_URL || '').trim();
+if (!databaseUrl) {
   fail(
-    'SUPABASE_SERVICE_ROLE_KEY is empty - deposit settlement cannot work.',
-    [
-      'Get it from: Supabase Dashboard > Project Settings > API > Project API keys > service_role (secret).',
-      'Then set it in .env (never commit it):',
-      '  SUPABASE_SERVICE_ROLE_KEY="<service_role key>"',
-      'Restart `npm run dev` afterwards - Next.js only reads .env at boot.'
-    ].join('\n    ')
+    'DATABASE_URL is missing — nothing can be read or written.',
+    'Set DATABASE_URL in .env (Neon: use the pooled "-pooler" connection string).'
   );
 }
-
-// A publishable/anon key here is the most common mistake: it authenticates but
-// cannot bypass RLS, so the settle's profile PATCH silently affects 0 rows.
-const looksLikeJwt = serviceKey.split('.').length === 3;
-if (looksLikeJwt) {
-  try {
-    const payload = JSON.parse(Buffer.from(serviceKey.split('.')[1], 'base64url').toString('utf8'));
-    if (payload.role && payload.role !== 'service_role') {
-      fail(
-        `SUPABASE_SERVICE_ROLE_KEY is a "${payload.role}" key, not service_role.`,
-        'Copy the service_role secret, not the anon/publishable key.'
-      );
-    }
-  } catch (e) {
-    fail('SUPABASE_SERVICE_ROLE_KEY is not a readable JWT.', 'Re-copy the service_role key from the dashboard.');
-  }
-} else if (!serviceKey.startsWith('sb_secret_')) {
-  fail(
-    'SUPABASE_SERVICE_ROLE_KEY does not look like a service_role key.',
-    'Expected a JWT (eyJ...) or a secret key (sb_secret_...).'
-  );
+if (!/^postgres(ql)?:\/\//i.test(databaseUrl)) {
+  fail('DATABASE_URL is not a postgres:// connection string.', 'Expected postgresql://user:pass@host/db?sslmode=require');
 }
 
-let res;
+let pg;
 try {
-  res = await fetch(`${url}/rest/v1/profiles?select=id&limit=1`, {
-    headers: { apikey: serviceKey, Authorization: `Bearer ${serviceKey}` }
-  });
+  pg = await import('pg');
 } catch (e) {
-  fail(`Could not reach ${url}: ${e.message}`, 'Check the URL and your network.');
+  fail('The "pg" package is not installed.', 'Run `npm install`.');
 }
 
-if (!res.ok) {
-  const body = await res.text().catch(() => '');
-  fail(
-    `Supabase rejected the service key (HTTP ${res.status}).`,
-    body.slice(0, 300) || 'Re-copy the service_role key from the dashboard.'
+const ssl = String(env.PGSSL || '').toLowerCase() === 'disable' ? false : { rejectUnauthorized: false };
+const client = new pg.default.Client({ connectionString: databaseUrl, ssl });
+
+try {
+  await client.connect();
+} catch (e) {
+  fail(`Could not connect to PostgreSQL: ${e.message}`, 'Check the host, credentials and that the database is awake.');
+}
+
+try {
+  await client.query('select 1');
+  console.log(' ✓ DATABASE_URL connects');
+
+  const { rows } = await client.query(
+    `select table_name from information_schema.tables
+      where table_schema = 'public'
+        and table_name in ('users','sessions','platform_state','system_wallets')`
   );
+  const found = new Set(rows.map((r) => r.table_name));
+  const missing = ['users', 'sessions', 'platform_state', 'system_wallets'].filter((t) => !found.has(t));
+  if (missing.length) {
+    fail(
+      `Schema is not migrated (missing: ${missing.join(', ')}).`,
+      'Run `npm run db:migrate` against this DATABASE_URL.'
+    );
+  }
+  console.log(' ✓ Schema is migrated');
+
+  const admins = await client.query('select count(*)::int as n from users where is_admin = true');
+  if (admins.rows[0].n === 0) {
+    warn(
+      'No administrator account exists yet.',
+      'Run `ADMIN_EMAIL=... ADMIN_PASSWORD=... npm run db:seed-admin`.'
+    );
+  } else {
+    console.log(` ✓ ${admins.rows[0].n} administrator account(s)`);
+  }
+} finally {
+  await client.end().catch(() => {});
 }
 
-console.log(`\n  ✓ ${url} reachable`);
-console.log('  ✓ SUPABASE_SERVICE_ROLE_KEY is a service_role key and can read profiles');
-console.log('  ✓ Deposit settlement is configured\n');
+const appUrl = String(env.APP_URL || '').trim().replace(/\/+$/, '');
+if (!appUrl) {
+  warn('APP_URL is not set.', 'Verification and reset links will fall back to http://localhost:3000.');
+}
+
+// -------------------------------------------------------------------- smtp
+if (!String(env.SMTP_HOST || '').trim()) {
+  warn(
+    'SMTP is not configured — verification and password-reset links are logged to the server console.',
+    'Set SMTP_HOST / SMTP_USER / SMTP_PASS / SMTP_FROM to send real email.'
+  );
+} else {
+  console.log(` ✓ SMTP configured (${env.SMTP_HOST}:${env.SMTP_PORT || 587})`);
+}
+
+console.log('\n ✓ Environment looks good\n');

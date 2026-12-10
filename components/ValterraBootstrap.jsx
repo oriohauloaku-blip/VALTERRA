@@ -1,7 +1,6 @@
 'use client';
 
 import { useEffect } from 'react';
-import { createClient } from '@supabase/supabase-js';
 import { CLIENT_SCRIPTS } from '../lib/client-scripts.js';
 
 function registerGlobalUiHelpers() {
@@ -103,15 +102,11 @@ function injectTawkWidget() {
 }
 
 /**
- * Exposes Supabase SDK + loads runtime scripts without blocking initial SSR paint.
+ * Loads the runtime scripts without blocking initial SSR paint.
  */
 export default function ValterraBootstrap() {
   useEffect(() => {
     if (typeof window === 'undefined') return;
-
-    if (!window.supabase && typeof createClient === 'function') {
-      window.supabase = { createClient };
-    }
 
     registerGlobalUiHelpers();
 

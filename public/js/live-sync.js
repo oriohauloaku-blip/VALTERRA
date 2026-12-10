@@ -1,32 +1,27 @@
 /**
- * Valterra Capital - live updates across devices (Supabase Realtime).
+ * Valterra Capital - live updates across devices.
  *
- * The database bumps a row in public.sync_signals whenever shared data changes
- * (see sql/2026-11-25_realtime_sync.sql). The signal carries no data, only
- * "something in <scope> changed". On a signal each open device re-reads its
- * own view through the normal authenticated APIs, so nothing private is ever
- * broadcast and every device converges on the server copy within about a second.
+ * There is no realtime socket any more: each open device polls its own
+ * authenticated view on a short interval and re-reads through the normal API,
+ * so nothing private is ever broadcast and every device converges on the
+ * server copy within a few seconds.
  *
- *   admin console : any signal -> syncAdminFromSupabase() + redraw
- *   investor      : 'platform' signal or a change to their own profile row
- *                   -> refreshInvestorFromServer({ force: true })
+ * admin console : poll -> syncAdminFromSupabase() + redraw
+ * investor      : poll -> refreshInvestorFromServer({ force: true })
  *
- * The polling in admin-service.js / auth-dashboard.js stays as a fallback.
+ * Polling pauses while the tab is hidden and resumes (with an immediate
+ * refresh) when it becomes visible again.
  */
 (function () {
   'use strict';
 
-  // Admins hear about every investor's change, so they batch a little longer.
+  const POLL_MS = { admin: 15000, investor: 10000, none: 30000 };
   const DEBOUNCE_MS = { admin: 1000, investor: 300 };
-  const CHECK_MS = 5000;
 
-  let channel = null;
-  let channelKey = '';
   let timer = null;
-  let ensuring = false;
-
-  const client = () => (window.getSupabaseClient ? window.getSupabaseClient() : null);
-  const configured = () => Boolean(window.isSupabaseConfigured && window.isSupabaseConfigured());
+  let debounceTimer = null;
+  let lastMode = 'none';
+  let lastRunAt = 0;
 
   const currentMode = () => {
     if (typeof window.isAdminAuthenticated === 'function' && window.isAdminAuthenticated()) return 'admin';
@@ -36,6 +31,7 @@
 
   const refreshNow = () => {
     const mode = currentMode();
+    lastRunAt = Date.now();
     if (mode === 'admin' && window.syncAdminFromSupabase) {
       window.syncAdminFromSupabase()
         .then(() => window.refreshAdminViews && window.refreshAdminViews())
@@ -45,86 +41,47 @@
     }
   };
 
-  // Several signals in a burst (e.g. an approval touches the ledger and the
-  // balance) collapse into one refresh.
+  // Several changes in a burst collapse into one refresh.
   const scheduleRefresh = () => {
-    clearTimeout(timer);
-    timer = setTimeout(refreshNow, DEBOUNCE_MS[currentMode()] || 300);
+    clearTimeout(debounceTimer);
+    debounceTimer = setTimeout(refreshNow, DEBOUNCE_MS[currentMode()] || 300);
   };
 
-  const drop = (sb) => {
-    if (channel && sb) {
-      try { sb.removeChannel(channel); } catch (e) {}
-    }
-    channel = null;
-  };
+  function tick() {
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+    const mode = currentMode();
+    if (mode === 'none') return;
+    // Skip a poll that would land right after a manual refresh.
+    if (Date.now() - lastRunAt < 2000) return;
+    refreshNow();
+  }
 
-  async function ensureSubscription() {
-    if (ensuring || !configured()) return;
-    const sb = client();
-    if (!sb || typeof sb.channel !== 'function') return;
-    ensuring = true;
-    try {
-      const { data } = await sb.auth.getSession();
-      const session = data && data.session;
-      const mode = session ? currentMode() : 'none';
-      const key = mode === 'none' ? 'none' : `${mode}:${session.user.id}`;
-      if (key === channelKey && (channel || key === 'none')) return;
-
-      drop(sb);
-      channelKey = key;
-      if (mode === 'none') return;
-
-      if (sb.realtime && typeof sb.realtime.setAuth === 'function') {
-        try { sb.realtime.setAuth(session.access_token); } catch (e) {}
-      }
-
-      const ch = sb.channel(`valterra-live-${mode}-${Math.random().toString(36).slice(2, 10)}`);
-      if (mode === 'admin') {
-        ch.on('postgres_changes', { event: '*', schema: 'public', table: 'sync_signals' }, scheduleRefresh);
-      } else {
-        ch.on('postgres_changes', { event: '*', schema: 'public', table: 'sync_signals', filter: 'scope=eq.platform' }, scheduleRefresh)
-          .on('postgres_changes', { event: '*', schema: 'public', table: 'profiles', filter: `id=eq.${session.user.id}` }, scheduleRefresh);
-      }
-
-      ch.subscribe((status) => {
-        if (ch !== channel) return;
-        if (status === 'SUBSCRIBED') {
-          // (Re)connected: catch up on anything missed while offline.
-          scheduleRefresh();
-        } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
-          // Let the next check build a fresh channel.
-          channelKey = '';
-        }
-      });
-      channel = ch;
-    } catch (e) {
-      console.warn('Live sync notice:', e);
-    } finally {
-      ensuring = false;
-    }
+  function reschedule() {
+    clearInterval(timer);
+    const mode = currentMode();
+    lastMode = mode;
+    timer = setInterval(tick, POLL_MS[mode] || POLL_MS.none);
   }
 
   window.valterraLiveSync = {
-    ensure: ensureSubscription,
+    ensure: reschedule,
     refresh: refreshNow,
-    status: () => ({ key: channelKey, connected: Boolean(channel && channel.state === 'joined') })
+    status: () => ({ mode: lastMode, polling: Boolean(timer) })
   };
 
   function start() {
-    const sb = client();
-    if (sb && sb.auth && typeof sb.auth.onAuthStateChange === 'function') {
-      sb.auth.onAuthStateChange(() => setTimeout(ensureSubscription, 0));
-    }
-    // Admin login is a console flag, not only a Supabase event, so also check
-    // periodically (cheap: no network unless the signed-in identity changed).
-    setInterval(ensureSubscription, CHECK_MS);
+    reschedule();
     document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'visible') ensureSubscription();
+      if (document.visibilityState === 'visible') {
+        reschedule();
+        scheduleRefresh();
+      }
     });
-    window.addEventListener('online', () => { channelKey = ''; ensureSubscription(); });
-    window.addEventListener('valterra_bus_event', () => ensureSubscription());
-    ensureSubscription();
+    window.addEventListener('online', () => { reschedule(); scheduleRefresh(); });
+    window.addEventListener('valterra_bus_event', () => {
+      if (currentMode() !== lastMode) reschedule();
+      scheduleRefresh();
+    });
   }
 
   if (document.readyState === 'loading') {

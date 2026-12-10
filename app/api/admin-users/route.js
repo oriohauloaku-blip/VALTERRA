@@ -1,5 +1,6 @@
 import { handleAdminUsers } from '../../../server/admin-users.js';
 import { jsonApiResponse, optionsApiResponse, safeReadJson } from '../../../lib/api-utils.js';
+import { bearerFromRequest } from '../../../lib/auth.js';
 
 export const dynamic = 'force-dynamic';
 
@@ -10,7 +11,7 @@ async function dispatch(request, needsBody = false) {
 
   const result = await handleAdminUsers({
     method: request.method,
-    authorization: request.headers.get('authorization'),
+    authorization: bearerFromRequest(request),
     query,
     body,
     env: process.env

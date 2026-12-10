@@ -19,7 +19,7 @@
   &nbsp;
   <img src="https://img.shields.io/badge/Status-Production%20Ready-10B981?style=flat-square" alt="Status" />
   &nbsp;
-  <img src="https://img.shields.io/badge/Build-Vite-646CFF?style=flat-square&logo=vite&logoColor=white" alt="Build" />
+  <img src="https://img.shields.io/badge/Build-Next.js%2016-000000?style=flat-square&logo=nextdotjs&logoColor=white" alt="Build" />
 </p>
 
 <br>
@@ -74,28 +74,91 @@ Built for sovereign family offices and accredited investors, the platform provid
 ### 1. Clone & Install
 
 ```bash
-git clone https://github.com/rashkanruby/Valterra-Capital.git
-cd Valterra-Capital
+git clone https://github.com/oriohauloaku-blip/VALTERRA.git
+cd VALTERRA
 npm install
 ```
 
 <br>
 
-### 2. Run Development Server
+### 2. Configure the environment
+
+```bash
+cp .env.example .env
+```
+
+Fill in `.env`:
+
+| Variable | Purpose |
+| :--- | :--- |
+| `DATABASE_URL` | PostgreSQL connection string. On Neon use the **pooled** (`-pooler`) host. |
+| `APP_URL` | Public origin, used to build verification and reset links. |
+| `SMTP_*` | Outbound email. Leave `SMTP_HOST` empty in development and links are logged to the console. |
+| `NEXT_PUBLIC_RECAPTCHA_SITE_KEY` / `RECAPTCHA_SECRET_KEY` | Google reCAPTCHA v3. |
+
+
+<br>
+
+### 3. Create the schema and an administrator
+
+```bash
+npm run db:migrate
+ADMIN_EMAIL=you@example.com ADMIN_PASSWORD='at-least-8-chars' npm run db:seed-admin
+npm run check:env
+```
+
+<br>
+
+### 4. Run the development server
 
 ```bash
 npm run dev
 ```
 
-> Opens the local development preview at `http://localhost:5173`.
+> Opens the local development preview at `http://localhost:3000`.
 
 <br>
 
-### 3. Build for Production
+### 5. Build for production
 
 ```bash
 npm run build
+npm start
 ```
+
+<br>
+
+---
+
+<br>
+
+## Architecture
+
+| Layer | Choice |
+| :--- | :--- |
+| Framework | Next.js 16 App Router (`app/[[...slug]]/page.js` renders the shell) |
+| Database | PostgreSQL 14+ (Neon / serverless), accessed with `pg` |
+| Auth | Email + password (bcrypt) with opaque server-side sessions (httpOnly cookie / bearer token) |
+| Sessions | Random token, SHA-256 hashed at rest, delivered as an httpOnly cookie and as a bearer token |
+| Email | Nodemailer over SMTP; links are logged to the console when SMTP is unset |
+| Access control | Enforced in the server handlers (`server/core.js`), not in the database |
+
+### Layout
+
+```
+app/api/            Next.js route handlers (auth, profile, wallets, transactions, admin)
+server/             Shared handlers: core, admin-users, wallet, verify-email, store, state
+lib/                db, auth, email, env, http, user
+db/schema.sql       Idempotent PostgreSQL schema
+scripts/            migrate, seed-admin, check-env
+public/js/          Browser runtime (backend-client.js is the API layer)
+tests/              node:test suites with an in-memory fake db
+```
+
+### Authentication flows
+
+* **Email + password** — `POST /api/auth/register` creates the account and emails a verification link; `POST /api/auth/login` issues a session once the address is verified.
+* **Password reset** — `POST /api/auth/forgot-password` emails a single-use token; `POST /api/auth/reset-password` consumes it.
 
 <br>
 
@@ -105,10 +168,7 @@ npm run build
 
 ## Demo Credentials
 
-| Role | Email | Password | Access |
-| :--- | :--- | :--- | :--- |
-| **Super Admin** | `info@valterracapitals.com` | `V1o2i3d44.` | Full Admin Console |
-| **Investor** | `owen.vance@familyoffice.com` | *(Any)* | Sovereign Diamond Vault |
+There are no seeded demo accounts. Create the administrator with `npm run db:seed-admin`, then register investors through the sign-up form.
 
 <br>
 

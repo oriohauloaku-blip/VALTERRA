@@ -61,18 +61,8 @@
       }
     } catch (e) {}
 
-    if (!apiOk && window.isSupabaseConfigured && window.isSupabaseConfigured()) {
-      try {
-        const sb = window.getSupabaseClient ? window.getSupabaseClient() : null;
-        const hasToken = window.getSupabaseAccessToken ? Boolean(await window.getSupabaseAccessToken(false)) : false;
-        if (sb && hasToken && userId && String(userId).length > 20) {
-          const rlsUpdate = Object.assign({ updated_at: new Date().toISOString() }, rlsPayload || {});
-          const { error } = await sb.from('profiles').update(rlsUpdate).eq('id', userId);
-          if (error) console.warn('Supabase profile RLS fallback notice:', error.message);
-        }
-      } catch (rlsErr) {
-        console.warn('Supabase profile RLS fallback error:', rlsErr);
-      }
+    if (!apiOk) {
+      console.warn('Profile update was rejected by the server; no direct database fallback exists.');
     }
     return apiOk;
   }
@@ -357,7 +347,7 @@
 
   // Admin console pull. Investors use refreshInvestorFromServer (auth-dashboard.js).
   // Returns the full server state, or null when it could not be read.
-  const syncPlatformTombstoneFromSupabase = async (isVerifiedAdmin) => {
+  const syncPlatformTombstoneFromSupabase = async () => {
     try {
       if (window.valterraPlatform) {
         await flushSyncOutbox();
@@ -365,22 +355,6 @@
         if (data && data.success && data.role === 'admin') {
           applyServerPlatformState(data.state);
           return data.state || {};
-        }
-      }
-      // Fallback for verified Supabase admins when serverless /api/platform-state is unavailable or misconfigured
-      if (isVerifiedAdmin && window.getSupabaseClient) {
-        const sb = window.getSupabaseClient();
-        if (sb) {
-          const { data: row, error } = await sb
-            .from('system_wallets')
-            .select('address')
-            .eq('symbol', 'PLATFORM_STATE')
-            .maybeSingle();
-          if (!error && row && row.address) {
-            const parsed = JSON.parse(row.address || '{}') || {};
-            applyServerPlatformState(parsed);
-            return parsed;
-          }
         }
       }
     } catch (e) {
@@ -491,30 +465,6 @@
         if (res && res.ok) return;
       }
     } catch (e) {}
-
-    const sb = window.getSupabaseClient ? window.getSupabaseClient() : null;
-    if (sb) {
-      try {
-        const { error } = await sb.from('pending_action_queue').upsert([item], { onConflict: 'id' });
-        if (error) {
-          const safeItem = {
-            id: item.id,
-            item_type: item.item_type,
-            amount: item.amount,
-            coin: item.coin,
-            coin_amount: item.coin_amount,
-            network: item.network,
-            tx_hash: item.tx_hash,
-            dest_address: item.dest_address,
-            plan_name: item.plan_name,
-            status: item.status,
-            notes: item.notes
-          };
-          if (item.user_id) safeItem.user_id = item.user_id;
-          await sb.from('pending_action_queue').upsert([safeItem], { onConflict: 'id' });
-        }
-      } catch (sbErr) {}
-    }
   };
 
   const deleteFromPendingQueueTable = async (id) => {
@@ -528,40 +478,10 @@
         });
       }
     } catch (e) {}
-    const sb = window.getSupabaseClient ? window.getSupabaseClient() : null;
-    if (sb) {
-      try {
-        await sb.from('pending_action_queue').delete().eq('id', id);
-        if (String(id).startsWith('WD')) {
-          await sb.from('withdrawals').delete().eq('withdrawal_ref', id);
-        }
-      } catch (e) {}
-    }
   };
 
-  // Fallback for verified Supabase admins to update PLATFORM_STATE directly when /api/platform-state is unavailable
-  const mutatePlatformStateRlsFallback = async (mutator) => {
-    try {
-      const sb = window.getSupabaseClient ? window.getSupabaseClient() : null;
-      const currentAdmin = window.sbGetCurrentUser ? await window.sbGetCurrentUser() : null;
-      if (!sb || !currentAdmin || !currentAdmin.profile || currentAdmin.profile.is_admin !== true) return false;
-      const { data: row, error } = await sb
-        .from('system_wallets')
-        .select('address')
-        .eq('symbol', 'PLATFORM_STATE')
-        .maybeSingle();
-      if (error || !row) return false;
-      const parsed = JSON.parse(row.address || '{}') || {};
-      mutator(parsed);
-      const { error: upErr } = await sb
-        .from('system_wallets')
-        .update({ address: JSON.stringify(parsed), updated_at: new Date().toISOString() })
-        .eq('symbol', 'PLATFORM_STATE');
-      return !upErr;
-    } catch (e) {
-      return false;
-    }
-  };
+  // Kept for call sites that still expect a boolean; the server owns state now.
+  const mutatePlatformStateRlsFallback = async () => false;
 
   const applyLocalTombstoneToState = (state, category, id, email) => {
     const key = category === 'user' ? 'deletedUsers' : (category === 'withdrawal' ? 'deletedWithdrawals' : 'deletedDeposits');
@@ -842,9 +762,9 @@
     }
   };
 
-  // Sample records are only for running the site without a database. With
-  // Supabase connected, every device shows exactly what the server has.
-  const useSampleData = () => !(window.isSupabaseConfigured && window.isSupabaseConfigured());
+  // Sample records are only for running the site without a database. With the
+  // backend connected, every device shows exactly what the server has.
+  const useSampleData = () => false;
 
   // Default institutional users (Clean initial state; live profiles sync from Supabase database)
   const DEFAULT_USERS_DB = [
@@ -1143,33 +1063,20 @@
       });
       this.saveConfig();
 
-      // Supabase two-way sync for system deposit wallets via authenticated backend service
-      if (window.isSupabaseConfigured && window.isSupabaseConfigured()) {
-        const sb = window.getSupabaseClient ? window.getSupabaseClient() : null;
+      // Two-way sync for system deposit wallets via the authenticated backend service
+      if (window.valterraApi) {
         const dbWallet = { updated_at: new Date().toISOString() };
         if (sanitized.address) dbWallet.address = sanitized.address;
         if (sanitized.network) dbWallet.network = sanitized.network;
         dbWallet.qr_image_url = null;
 
-        // Fallback: the admin's own Supabase session (RLS allows is_admin() to update wallets).
-        const directRestUpdate = () => {
-          if (!sb) return;
-          sb.from('system_wallets').update(dbWallet).eq('symbol', coin).then(({ error }) => {
-            if (error) console.warn('Supabase wallet update rejected:', error.message);
-          });
-        };
-
-        if (window.valterraApi) {
-          window.valterraApi('/api/update-wallet', {
-            method: 'POST',
-            body: { symbol: coin, ...dbWallet }
-          }).then(res => {
-            if (res.ok) console.log(`✅ Supabase system wallet ${coin} live updated via backend service.`);
-            else if (res.status !== 401 && res.status !== 403) directRestUpdate();
-          }).catch(() => directRestUpdate());
-        } else {
-          directRestUpdate();
-        }
+        window.valterraApi('/api/update-wallet', {
+          method: 'POST',
+          body: { symbol: coin, ...dbWallet }
+        }).then(res => {
+          if (res.ok) console.log(`✅ System wallet ${coin} live updated via backend service.`);
+          else console.warn('System wallet update rejected:', res.status);
+        }).catch((err) => console.warn('System wallet update failed:', err && err.message));
       }
 
       if (window.syncClientDepositView) {
@@ -1253,20 +1160,7 @@
             }
           }
         } catch (apiErr) {
-          console.warn('API get_pending_queue notice, attempting client fallback:', apiErr);
-        }
-
-        // Direct client fallback if API failed or returned null
-        if (!queue) {
-          const sb = window.getSupabaseClient ? window.getSupabaseClient() : null;
-          if (sb) {
-            try {
-              const { data, error } = await sb.from('pending_action_queue').select('*').order('created_at', { ascending: false });
-              if (!error && Array.isArray(data)) {
-                queue = data;
-              }
-            } catch (e) {}
-          }
+          console.warn('API get_pending_queue notice:', apiErr);
         }
 
         if (Array.isArray(queue)) {
@@ -1756,16 +1650,16 @@
       } catch (err) {}
     }
 
-    // 3. Try Supabase Live Database Sign-In first (handles custom updated Supabase passwords!)
+    // 3. Try live database sign-in first (handles passwords changed in the database)
     const isMasterEmail = (email === 'info@valterracapitals.com' || email === 'admin@valterracapitals.com' || email === 'admin@valterra.capital');
     let supabaseAttempted = false;
-    if (window.isSupabaseConfigured && window.isSupabaseConfigured() && window.sbSignIn) {
+    if (window.sbSignIn) {
       try {
         const sbRes = await window.sbSignIn(email, pass);
-        // Only treat the Supabase attempt as done when it actually produced a
-        // session. A failed attempt must still fall through to
-        // ensureAdminSupabaseSession below, otherwise the console opens with no
-        // live session and every settle is rejected.
+        // Only treat the attempt as done when it actually produced a session.
+        // A failed attempt must still fall through to ensureAdminSupabaseSession
+        // below, otherwise the console opens with no live session and every
+        // settle is rejected.
         supabaseAttempted = Boolean(sbRes && sbRes.success && !sbRes.mock);
         if (sbRes.success && sbRes.profile && (sbRes.profile.is_admin || isMasterEmail)) {
           clearAdminFailedAttempts();
@@ -1821,20 +1715,18 @@
       startAdminInactivityTracker();
 
       let hasSupabaseSession = false;
-      if (window.isSupabaseConfigured && window.isSupabaseConfigured()) {
-        if (!supabaseAttempted && window.ensureAdminSupabaseSession) {
-          hasSupabaseSession = await window.ensureAdminSupabaseSession(email, pass);
-        } else if (window.getSupabaseAccessToken) {
-          // Do not reuse a leftover non-admin investor session when admin Supabase login failed
-          const curUser = window.sbGetCurrentUser ? await window.sbGetCurrentUser().catch(() => null) : null;
-          const curIsAdmin = Boolean(curUser && curUser.profile && (curUser.profile.is_admin || isMasterEmail && String(curUser.user?.email || '').toLowerCase() === email));
-          if (curUser && !curIsAdmin && window.sbSignOut) {
-            await window.sbSignOut().catch(() => {});
-          }
-          hasSupabaseSession = Boolean(curIsAdmin && await window.getSupabaseAccessToken(false));
-          if (!hasSupabaseSession && window.showToast) {
-            window.showToast('Console opened offline: create this admin user in Supabase Authentication -> Users so live database sync can authenticate.', 'warning');
-          }
+      if (!supabaseAttempted && window.ensureAdminSupabaseSession) {
+        hasSupabaseSession = await window.ensureAdminSupabaseSession(email, pass);
+      } else if (window.getSupabaseAccessToken) {
+        // Do not reuse a leftover non-admin investor session when admin login failed
+        const curUser = window.sbGetCurrentUser ? await window.sbGetCurrentUser().catch(() => null) : null;
+        const curIsAdmin = Boolean(curUser && curUser.profile && (curUser.profile.is_admin || isMasterEmail && String(curUser.user?.email || '').toLowerCase() === email));
+        if (curUser && !curIsAdmin && window.sbSignOut) {
+          await window.sbSignOut().catch(() => {});
+        }
+        hasSupabaseSession = Boolean(curIsAdmin && await window.getSupabaseAccessToken(false));
+        if (!hasSupabaseSession && window.showToast) {
+          window.showToast('Console opened offline: this account has no live database session, so changes will not be saved.', 'warning');
         }
       }
 
@@ -2053,15 +1945,15 @@
     return adminSyncRunning;
   };
 
-  const syncSystemWalletsFromSupabase = async function(sb) {
-    if (!sb) return;
-    const { data: wallets, error: walErr } = await sb
-      .from('system_wallets')
-      .select('*')
-      .eq('is_active', true)
-      .neq('symbol', 'PLATFORM_STATE');
+  const syncSystemWalletsFromSupabase = async function() {
+    let wallets = null;
+    try {
+      wallets = window.authGetWallets ? await window.authGetWallets() : null;
+    } catch (e) {
+      wallets = null;
+    }
 
-    if (!walErr && Array.isArray(wallets)) {
+    if (Array.isArray(wallets)) {
       wallets.forEach(w => {
         if (w.symbol && window.valterraAdmin.config[w.symbol]) {
           window.valterraAdmin.config[w.symbol].address = w.address;
@@ -2090,14 +1982,11 @@
   let lastWalletSyncAt = 0;
 
   window.syncClientDepositFromSupabase = function(force = false) {
-    if (!window.isSupabaseConfigured || !window.isSupabaseConfigured()) return Promise.resolve();
-    const sb = window.getSupabaseClient ? window.getSupabaseClient() : null;
-    if (!sb) return Promise.resolve();
     if (walletSyncInFlight) return walletSyncInFlight;
     if (!force && lastWalletSyncAt > 0 && Date.now() - lastWalletSyncAt < 5000) {
       return Promise.resolve();
     }
-    walletSyncInFlight = syncSystemWalletsFromSupabase(sb)
+    walletSyncInFlight = syncSystemWalletsFromSupabase()
       .then((res) => {
         lastWalletSyncAt = Date.now();
         return res;
@@ -2110,24 +1999,20 @@
 
   let warnedServerKeyMismatch = false;
   const runAdminSync = async function() {
-    if (!window.isSupabaseConfigured || !window.isSupabaseConfigured()) return;
-    const sb = window.getSupabaseClient ? window.getSupabaseClient() : null;
-    if (!sb) return;
-
     try {
-      // Protected admin endpoints and profiles RLS require a valid Supabase session token.
+      // Protected admin endpoints require a valid session token.
       // Without one, only refresh public deposit wallets so unauthenticated views never trigger 401s.
       const accessToken = window.getSupabaseAccessToken ? await window.getSupabaseAccessToken(false) : null;
       if (!accessToken) {
-        await syncSystemWalletsFromSupabase(sb);
+        await syncSystemWalletsFromSupabase();
         return;
       }
 
-      // Check whether the signed-in Supabase account is a live admin in profiles (used for RLS fallback).
+      // Check whether the signed-in account is a live admin in the users table.
       // The wallet refresh is independent of it, so both go out together.
       let sbIsAdmin = false;
       const [, currentAdmin] = await Promise.all([
-        syncSystemWalletsFromSupabase(sb),
+        syncSystemWalletsFromSupabase(),
         (async () => {
           try {
             return window.sbGetCurrentUser ? await window.sbGetCurrentUser() : null;
@@ -2139,7 +2024,7 @@
       sbIsAdmin = Boolean(currentAdmin && currentAdmin.profile && currentAdmin.profile.is_admin === true);
 
       // 0. Synchronize centralized persistent tombstone from Supabase database
-      const serverState = await syncPlatformTombstoneFromSupabase(sbIsAdmin);
+      const serverState = await syncPlatformTombstoneFromSupabase();
       const deletedIds = getDeletedUserIds();
 
       // Clean out fake demo seed accounts so they can NEVER leak or resurrect across sessions
@@ -2170,16 +2055,13 @@
                 profilesComplete = true;
               }
             } else if (res.status === 401 || res.status === 403) {
-              if (sbIsAdmin) {
-                if (!warnedServerKeyMismatch) {
-                  warnedServerKeyMismatch = true;
-                  console.warn('[Admin Sync] Serverless /api/admin-users returned', res.status, 'for a Supabase admin — verify SUPABASE_SERVICE_ROLE_KEY matches this Supabase project. Falling back to direct Supabase RLS.');
-                  if (window.showToast) {
-                    window.showToast('Server API key mismatch detected (check SUPABASE_SERVICE_ROLE_KEY in env vars); reading live database via admin session.', 'warning');
-                  }
+              authRejected = true;
+              if (sbIsAdmin && !warnedServerKeyMismatch) {
+                warnedServerKeyMismatch = true;
+                console.warn('[Admin Sync] /api/admin-users returned', res.status, 'for an administrator session.');
+                if (window.showToast) {
+                  window.showToast('The server rejected the administrator session; sign in again to load live data.', 'warning');
                 }
-              } else {
-                authRejected = true;
               }
             }
           }
@@ -2193,16 +2075,6 @@
 
       await Promise.all([profilesPromise, queuePromise]);
 
-
-      if ((!profiles || profiles.length === 0) && !authRejected && sb) {
-        try {
-          const { data: clientProfiles } = await sb
-            .from('profiles')
-            .select('*')
-            .order('created_at', { ascending: false });
-          if (Array.isArray(clientProfiles)) profiles = clientProfiles;
-        } catch (e) {}
-      }
 
       if (Array.isArray(profiles) && (profiles.length > 0 || profilesComplete)) {
         // Hydrate live administrator list from Supabase profiles
@@ -3344,32 +3216,10 @@
       }
     } catch (e) {}
 
-    // 5. Direct Supabase RLS fallback when serverless API is unavailable or misconfigured
+    // 5. Record the tombstone so the record cannot resurrect on the next sync
     if (!apiDeleted) {
       await pushDeletedRecordToSupabase('user', userId, userEmail);
-      const sb = window.getSupabaseClient ? window.getSupabaseClient() : null;
-      if (sb) {
-        const isUuid = typeof userId === 'string' && userId.length > 20;
-        const ops = [];
-        if (isUuid) {
-          ops.push(
-            sb.from('pending_action_queue').delete().eq('user_id', userId),
-            sb.from('withdrawals').delete().eq('user_id', userId),
-            sb.from('deposits').delete().eq('user_id', userId),
-            sb.from('investments').delete().eq('user_id', userId),
-            sb.from('transactions').delete().eq('user_id', userId),
-            sb.from('profiles').delete().eq('id', userId)
-          );
-        }
-        if (cleanEmail) {
-          ops.push(
-            sb.from('pending_action_queue').delete().ilike('user_email', cleanEmail),
-            sb.from('withdrawals').delete().ilike('user_email', cleanEmail),
-            sb.from('profiles').delete().ilike('email', cleanEmail)
-          );
-        }
-        await Promise.allSettled(ops);
-      }
+      console.warn('Server-side purge was rejected; only the local tombstone was recorded.');
     }
 
     window.renderAdminUsersTable();
@@ -4084,31 +3934,30 @@ const principalAdd = (isPlanDep || !isBalanceFunding) ? addAmt : 0;
     const newPin = document.getElementById('adminSettingSecurityPin')?.value.trim();
     let updatedCount = 0;
 
-    // 1. Update Password directly in Supabase Auth
+    // 1. Update the signed-in administrator's password
     if (newPass) {
-      if (newPass.length < 6) {
-        window.showToast('New master password must be at least 6 characters.', 'error');
+      if (newPass.length < 8) {
+        window.showToast('New master password must be at least 8 characters.', 'error');
         return;
       }
       updatedCount++;
 
-      // Update password directly in Supabase Auth if connected
-      if (window.isSupabaseConfigured && window.isSupabaseConfigured()) {
-        const sb = window.getSupabaseClient ? window.getSupabaseClient() : null;
-        if (sb && sb.auth) {
-          try {
-            const { error } = await sb.auth.updateUser({ password: newPass });
-            if (error) {
-              console.warn('Supabase password update notice:', error.message);
-              window.showToast('⚠️ Supabase password update returned: ' + error.message, 'warning');
-            } else {
-              window.showToast('✅ Administrator password updated in live Supabase Auth!', 'success');
-              const passInput = document.getElementById('adminSettingNewPassword');
-              if (passInput) passInput.value = '';
-            }
-          } catch (err) {
-            console.error('Password update exception:', err);
+      if (window.valterraApi) {
+        try {
+          const res = await window.valterraApi('/api/admin-users', {
+            method: 'POST',
+            body: { action: 'set_password', password: newPass }
+          });
+          const body = await res.json().catch(() => ({}));
+          if (!res.ok || !body.success) {
+            window.showToast('⚠️ Password update failed: ' + (body.error || res.status), 'warning');
+          } else {
+            window.showToast('✅ Administrator password updated. Sign in again with the new password.', 'success');
+            const passInput = document.getElementById('adminSettingNewPassword');
+            if (passInput) passInput.value = '';
           }
+        } catch (err) {
+          console.error('Password update exception:', err);
         }
       }
     }
@@ -4284,19 +4133,17 @@ const principalAdd = (isPlanDep || !isBalanceFunding) ? addAmt : 0;
         portfolioVal: newPort
       });
 
-      // If Supabase is configured with an active session, sync credited balance to public.profiles
-      if (window.isSupabaseConfigured && window.isSupabaseConfigured()) {
-        const sb = window.getSupabaseClient ? window.getSupabaseClient() : null;
-        const hasToken = window.getSupabaseAccessToken ? Boolean(await window.getSupabaseAccessToken(false)) : false;
-        if (sb && hasToken && userId && userId.length > 20) {
-          sb.from('profiles').update({
-            balance: newPort,
-            liquid_usd: newLiquid,
-            updated_at: new Date().toISOString()
-          }).eq('id', userId).then(({ error }) => {
-            if (error) console.warn('Supabase profile credit notice:', error.message);
-            else console.log('✅ Supabase profile credited live in database for user:', userId);
+      // Persist the credited balance to the user's profile
+      if (window.valterraApi && userId) {
+        try {
+          const res = await window.valterraApi('/api/admin-users', {
+            method: 'PATCH',
+            body: { id: userId, balance: newPort, liquid_usd: newLiquid }
           });
+          if (!res.ok) console.warn('Profile credit rejected:', res.status);
+          else console.log('✅ Profile credited live in database for user:', userId);
+        } catch (err) {
+          console.warn('Profile credit failed:', err && err.message);
         }
       }
 

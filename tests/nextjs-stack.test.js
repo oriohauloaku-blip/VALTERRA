@@ -6,36 +6,45 @@ import vm from 'node:vm';
 import { getPublicEnv } from '../lib/env.js';
 import { handleAdminUsers } from '../server/admin-users.js';
 import { handleUpdateWallet } from '../server/wallet.js';
+import { createFakeDb } from './helpers/fake-db.js';
 
-test('Next.js stack: env resolution preserves both NEXT_PUBLIC_* and legacy VITE_* Supabase & reCAPTCHA keys', () => {
+test('Next.js stack: public env exposes only browser-safe values', () => {
   const fromNext = getPublicEnv({
-    NEXT_PUBLIC_SUPABASE_URL: 'https://custom.supabase.co/',
-    NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: 'sb_publishable_custom',
-    NEXT_PUBLIC_RECAPTCHA_SITE_KEY: 'site_key_next'
+    NEXT_PUBLIC_RECAPTCHA_SITE_KEY: 'site_key_next',
+    NEXT_PUBLIC_APP_URL: 'https://valterra.test/'
   });
-  assert.equal(fromNext.supabaseUrl, 'https://custom.supabase.co');
-  assert.equal(fromNext.supabasePublishableKey, 'sb_publishable_custom');
   assert.equal(fromNext.recaptchaSiteKey, 'site_key_next');
+  assert.equal(fromNext.appUrl, 'https://valterra.test', 'trailing slash is stripped');
 
-  const fromVite = getPublicEnv({
-    VITE_SUPABASE_URL: 'https://legacy.supabase.co/rest/v1/',
-    VITE_SUPABASE_ANON_KEY: 'sb_anon_legacy',
-    VITE_RECAPTCHA_SITE_KEY: 'site_key_vite'
+  const fromLegacy = getPublicEnv({
+    VITE_RECAPTCHA_SITE_KEY: 'site_key_vite',
+    APP_URL: 'https://legacy.test'
   });
-  assert.equal(fromVite.supabaseUrl, 'https://legacy.supabase.co');
-  assert.equal(fromVite.supabasePublishableKey, 'sb_anon_legacy');
-  assert.equal(fromVite.recaptchaSiteKey, 'site_key_vite');
+  assert.equal(fromLegacy.recaptchaSiteKey, 'site_key_vite');
+  assert.equal(fromLegacy.appUrl, 'https://legacy.test');
 
   const fallback = getPublicEnv({});
-  assert.equal(fallback.supabaseUrl, 'https://nhindofyuxoyojanqrib.supabase.co');
-  assert.ok(fallback.supabasePublishableKey.startsWith('sb_publishable_'));
+  assert.ok(fallback.recaptchaSiteKey.length > 0, 'the reCAPTCHA site key has a default');
+  assert.equal(fallback.appUrl, '');
+
+  // Nothing secret may leak into the browser bundle.
+  const leaked = getPublicEnv({
+    DATABASE_URL: 'postgresql://u:p@h/db',
+    SESSION_SECRET: 'shh',
+    SMTP_PASS: 'shh',
+    RECAPTCHA_SECRET_KEY: 'shh'
+  });
+  assert.deepEqual(Object.keys(leaked).sort(), ['appUrl', 'recaptchaSiteKey']);
+  assert.equal(JSON.stringify(leaked).includes('shh'), false);
+  assert.equal(JSON.stringify(leaked).includes('postgresql://'), false);
 });
 
-test('Next.js stack: Vercel config, App Router routes, proxy, and Cloudflare Pages functions stay aligned', () => {
+test('Next.js stack: Vercel config, App Router routes and proxy stay aligned', () => {
   const vercel = JSON.parse(fs.readFileSync(path.resolve('vercel.json'), 'utf8'));
   assert.equal(vercel.framework, 'nextjs');
   assert.equal(vercel.outputDirectory, '.next', 'Vercel config must override any legacy dist Output Directory with .next');
   assert.equal(fs.existsSync(path.resolve('api')), false, 'Legacy root api/ directory must be removed to avoid Vercel collision with app/api/');
+  assert.equal(fs.existsSync(path.resolve('functions')), false, 'The Cloudflare Pages functions/ tree is gone; app/api/ is the only backend');
 
   const requiredRoutes = [
     'app/layout.js',
@@ -45,59 +54,102 @@ test('Next.js stack: Vercel config, App Router routes, proxy, and Cloudflare Pag
     'app/api/update-wallet/route.js',
     'app/api/verify-email/route.js',
     'app/api/verify-recaptcha/route.js',
+    'app/api/auth/register/route.js',
+    'app/api/auth/login/route.js',
+    'app/api/auth/logout/route.js',
+    'app/api/auth/me/route.js',
+    'app/api/auth/verify-email/route.js',
+    'app/api/auth/forgot-password/route.js',
+    'app/api/auth/reset-password/route.js',
+    'app/api/auth/change-password/route.js',
+    'app/api/auth/resend-verification/route.js',
+    'app/api/profile/route.js',
+    'app/api/wallets/route.js',
+    'app/api/transactions/route.js',
     'proxy.js',
-    'next.config.mjs'
+    'next.config.mjs',
+    'db/schema.sql'
   ];
   for (const rel of requiredRoutes) {
     assert.equal(fs.existsSync(path.resolve(rel)), true, `Expected Next.js file to exist: ${rel}`);
-  }
-
-  const cfFunctions = [
-    'functions/api/admin-users.js',
-    'functions/api/platform-state.js',
-    'functions/api/update-wallet.js',
-    'functions/api/verify-email.js',
-    'functions/api/verify-recaptcha.js'
-  ];
-  for (const rel of cfFunctions) {
-    assert.equal(fs.existsSync(path.resolve(rel)), true, `Preserved Cloudflare Pages handler missing: ${rel}`);
   }
 
   const proxySrc = fs.readFileSync(path.resolve('proxy.js'), 'utf8');
   assert.match(proxySrc, /export async function proxy/, 'Next.js 16 convention requires exported proxy function');
 });
 
+test('Next.js stack: no Supabase dependency remains in the source tree', () => {
+  const banned = [
+    'lib/supabase',
+    'public/js/supabase.js',
+    'public/js/supabase-client.js',
+    'supabase-schema.sql',
+    'sql'
+  ];
+  for (const rel of banned) {
+    assert.equal(fs.existsSync(path.resolve(rel)), false, `Supabase artefact still present: ${rel}`);
+  }
+
+  const pkg = JSON.parse(fs.readFileSync(path.resolve('package.json'), 'utf8'));
+  const deps = Object.keys(pkg.dependencies || {});
+  assert.equal(deps.some((d) => d.includes('supabase')), false, 'no Supabase package may be a dependency');
+  for (const required of ['pg', 'bcryptjs', 'nodemailer']) {
+    assert.equal(deps.includes(required), true, `${required} must be a dependency`);
+  }
+  assert.equal(pkg.scripts['db:migrate'], 'node --env-file=.env scripts/migrate.mjs');
+  assert.equal(pkg.scripts['db:seed-admin'], 'node --env-file=.env scripts/seed-admin.mjs');
+});
+
 test('Next.js stack: shared /api/admin-users and /api/update-wallet handlers enforce fail-closed RBAC', async () => {
-  const noAuthUsers = await handleAdminUsers({
-    method: 'GET',
-    authorization: '',
-    env: { SUPABASE_SERVICE_ROLE_KEY: 'srv_test', VITE_SUPABASE_URL: 'http://fake.supabase' },
-    fetchImpl: async () => new Response('[]', { status: 200 })
+  const world = createFakeDb({
+    users: [
+      { id: 'adm-1', email: 'admin@valterra.test', is_admin: true, is_verified: true, verification_status: 'verified', status: 'active' },
+      { id: 'usr-1', email: 'investor@valterra.test', is_admin: false, is_verified: true, verification_status: 'verified', status: 'active' }
+    ],
+    system_wallets: [{ symbol: 'BTC', address: 'bc1qold', network: 'Bitcoin', is_active: true }]
   });
+  const adminToken = world.seedSession('adm-1');
+  const investorToken = world.seedSession('usr-1');
+
+  const noAuthUsers = await handleAdminUsers({ method: 'GET', authorization: '', env: {}, db: world.db });
   assert.equal(noAuthUsers.status, 401);
 
   const noAuthWallet = await handleUpdateWallet({
     method: 'PATCH',
     authorization: '',
     body: { symbol: 'BTC', address: 'bc1qtest' },
-    env: { SUPABASE_SERVICE_ROLE_KEY: 'srv_test', VITE_SUPABASE_URL: 'http://fake.supabase' },
-    fetchImpl: async () => new Response('[]', { status: 200 })
+    env: {},
+    db: world.db
   });
   assert.equal(noAuthWallet.status, 401);
 
+  const investorWallet = await handleUpdateWallet({
+    method: 'PATCH',
+    authorization: `Bearer ${investorToken}`,
+    body: { symbol: 'BTC', address: 'bc1qtest' },
+    env: {},
+    db: world.db
+  });
+  assert.equal(investorWallet.status, 403, 'an investor cannot rewrite a deposit wallet');
+
   const platformStateRejected = await handleUpdateWallet({
     method: 'PATCH',
-    authorization: 'Bearer admin_tok',
+    authorization: `Bearer ${adminToken}`,
     body: { symbol: 'PLATFORM_STATE', address: '{}' },
-    env: { SUPABASE_SERVICE_ROLE_KEY: 'srv_test', VITE_SUPABASE_URL: 'http://fake.supabase' },
-    fetchImpl: async (url) => {
-      if (String(url).includes('/auth/v1/user')) {
-        return new Response(JSON.stringify({ id: 'adm-1', email: 'info@valterracapitals.com' }), { status: 200 });
-      }
-      return new Response(JSON.stringify([{ id: 'adm-1', is_admin: true }]), { status: 200 });
-    }
+    env: {},
+    db: world.db
   });
   assert.equal(platformStateRejected.status, 400);
+
+  const ok = await handleUpdateWallet({
+    method: 'PATCH',
+    authorization: `Bearer ${adminToken}`,
+    body: { symbol: 'BTC', address: 'bc1qnew' },
+    env: {},
+    db: world.db
+  });
+  assert.equal(ok.status, 200);
+  assert.equal(world.tables.system_wallets[0].address, 'bc1qnew');
 });
 
 test('Next.js stack: public/js/main.js routes clean pathnames (/admin, /dashboard, /signin) without hash', async () => {

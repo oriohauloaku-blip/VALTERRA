@@ -374,14 +374,10 @@ test('Sign In: HTML modal wiring, reCAPTCHA timeout/error resilience, Unicode pa
   assert.equal(luxCss.includes('.inst-input-wrap:has(.inst-input-toggle) .inst-input'), true, 'Password inputs with eye toggles must reserve right padding');
 
   const resetCalls = [];
-  vm4.ctx.getSupabaseClient = () => ({
-    auth: {
-      resetPasswordForEmail: async (email, opts) => {
-        resetCalls.push({ email, opts });
-        return { error: null };
-      }
-    }
-  });
+  vm4.ctx.authForgotPassword = async (email) => {
+    resetCalls.push({ email });
+    return { success: true };
+  };
   vm4.instEmail.value = '';
   const noEmailReset = await vm4.ctx.handleForgotPassword(vm4.instForm);
   assert.equal(noEmailReset, false);

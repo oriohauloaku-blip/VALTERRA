@@ -26,7 +26,7 @@ function makeBackingStore(initial = {}) {
 }
 
 function loadAuthRuntime({ sessionData, profileData }) {
-  const sbClientCode = fs.readFileSync(path.resolve('public/js/supabase-client.js'), 'utf8');
+  const backendClientCode = fs.readFileSync(path.resolve('public/js/backend-client.js'), 'utf8');
   const authDashCode = fs.readFileSync(path.resolve('public/js/auth-dashboard.js'), 'utf8');
 
   const sess = makeBackingStore({
@@ -145,7 +145,7 @@ function loadAuthRuntime({ sessionData, profileData }) {
     clearInterval: () => {}
   };
 
-  vm.runInNewContext(sbClientCode, context, { filename: 'js/supabase-client.js' });
+  vm.runInNewContext(backendClientCode, context, { filename: 'js/backend-client.js' });
   vm.runInNewContext(authDashCode, context, { filename: 'js/auth-dashboard.js' });
 
   return { windowObj, sess, local, navCalls, docListeners, getActiveUserId: () => activeUserId };
@@ -169,8 +169,7 @@ test('handleInstLogout clears tokens immediately, locks dashboard, and blocks re
   env.windowObj.handleInstLogout();
 
   // Synchronous clearance of auth keys and state (before async network logout completes)
-  assert.equal(env.sess.data.has('sb-nhindofyuxoyojanqrib-auth-token'), false);
-  assert.equal(env.local.data.has('sb-nhindofyuxoyojanqrib-auth-token'), false);
+  assert.equal(env.sess.data.has('valterra_session_token'), false, 'the session token is cleared synchronously');
   assert.equal(env.sess.data.get('valterra_logged_out'), 'true');
   assert.equal(env.sess.data.get('valterra_session_active'), undefined);
   assert.equal(env.sess.data.get('valterra_prev_view'), undefined);

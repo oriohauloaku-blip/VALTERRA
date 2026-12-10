@@ -31,7 +31,7 @@
   // Expose globally
   window.investorState = investorState;
 
-  // Resolve live verification status across Supabase Auth provider confirmation, profile record, and PLATFORM_STATE
+  // Resolve live verification status across the profile record and PLATFORM_STATE
   function resolveLiveVerificationState(authUser, profile, platformView) {
     const meta = (authUser && authUser.user_metadata) || {};
     const manualPending = meta.manual_verification_override === 'pending';
@@ -102,7 +102,7 @@
     }
   }
 
-  // Retrieve stored active investments safely from Supabase-synced memory store
+  // Retrieve stored active investments safely from the server-synced memory store
   const getUserActiveInvestments = function(idOrEmail) {
     if (!idOrEmail) return [];
     try {
@@ -905,9 +905,9 @@ const portEl = document.getElementById('dashPortfolioVal');
 
     const isRealPlan = Boolean(selectedPlan && selectedPlan !== 'Standard Investor');
 
-    // Supabase Backend Registration (if configured)
+    // Backend registration
     let signupSessionToken = null;
-    if (window.isSupabaseConfigured && window.isSupabaseConfigured()) {
+    if (window.sbSignUp) {
       try {
         const sbRes = await window.sbSignUp(email, password, {
           fullName: name,
@@ -916,7 +916,7 @@ const portEl = document.getElementById('dashPortfolioVal');
           referralCode: referral
         });
         if (!sbRes.success && !sbRes.mock) {
-          console.warn('Supabase registration notice:', sbRes.error);
+          console.warn('Registration notice:', sbRes.error);
           if (sbRes.error && (sbRes.error.toLowerCase().includes('already') || sbRes.error.toLowerCase().includes('exists'))) {
             window.showToast('An account with this email address already exists. Please log in.', 'error');
             return false;
@@ -928,7 +928,7 @@ const portEl = document.getElementById('dashPortfolioVal');
           signupSessionToken = sbRes.session?.access_token || null;
         }
       } catch (sbErr) {
-        console.warn('Supabase registration notice:', sbErr);
+        console.warn('Registration notice:', sbErr);
       }
     }
 
@@ -1089,7 +1089,7 @@ const portEl = document.getElementById('dashPortfolioVal');
       window.valterraAdmin.setActiveUserId(null);
     }
 
-    // Mark account as pending verification in live Supabase before terminating signup session.
+    // Mark account as pending verification in the live database before terminating the signup session.
     // Also include any selected pending investment plan so it persists even when email confirmation omits a session token.
     try {
       const verifyHeaders = { 'Content-Type': 'application/json' };
@@ -1131,7 +1131,7 @@ const portEl = document.getElementById('dashPortfolioVal');
       }
     } catch (e) {}
 
-    // Ensure zero active Supabase session remains after initial sign-up
+    // Ensure no active session remains after initial sign-up
     if (window.sbSignOut) {
       try { await window.sbSignOut(); } catch (e) {}
     }
@@ -1268,51 +1268,11 @@ const portEl = document.getElementById('dashPortfolioVal');
       urlEmail = searchParams.get('email') || hashParams.get('email') || (initialCb && initialCb.email) || '';
     } catch (e) {}
 
-    // Read the verified user from Supabase's email confirmation callback BEFORE signing out,
-    // because email links opened in a new tab have empty sessionStorage and no ?email= param.
-    let sbCallbackUser = null;
-    let cbAccessToken = '';
-    const sb = window.getSupabaseClient ? window.getSupabaseClient() : null;
-    if (sb && sb.auth) {
-      try {
-        const searchParams = new URLSearchParams(window.location.search);
-        const rawHash = window.location.hash || '';
-        const hashParams = new URLSearchParams(rawHash.replace(/^#/, ''));
-        const pkceCode = searchParams.get('code') || (initialCb && initialCb.code) || '';
-        const tokenHash = searchParams.get('token_hash') || hashParams.get('token_hash') || (initialCb && initialCb.tokenHash) || '';
-        const rawOtpType = (searchParams.get('type') || hashParams.get('type') || (initialCb && initialCb.type) || 'signup').toLowerCase();
-        const otpType = rawOtpType === 'email_confirmation' ? 'signup' : rawOtpType;
-        const hashToken = hashParams.get('access_token') || (initialCb && initialCb.accessToken) || '';
-
-        const { data: sessData } = await sb.auth.getSession();
-        if (sessData && sessData.session && sessData.session.user) {
-          sbCallbackUser = sessData.session.user;
-          cbAccessToken = sessData.session.access_token || '';
-        } else if (pkceCode && typeof sb.auth.exchangeCodeForSession === 'function') {
-          const { data: codeData } = await sb.auth.exchangeCodeForSession(pkceCode).catch(() => ({ data: null }));
-          if (codeData && codeData.user) {
-            sbCallbackUser = codeData.user;
-            cbAccessToken = codeData.session?.access_token || '';
-          }
-        } else if (tokenHash && typeof sb.auth.verifyOtp === 'function') {
-          const { data: otpData } = await sb.auth.verifyOtp({ token_hash: tokenHash, type: otpType }).catch(() => ({ data: null }));
-          if (otpData && otpData.user) {
-            sbCallbackUser = otpData.user;
-            cbAccessToken = otpData.session?.access_token || '';
-          }
-        } else if (hashToken && typeof sb.auth.getUser === 'function') {
-          const { data: uData } = await sb.auth.getUser(hashToken).catch(() => ({ data: null }));
-          if (uData && uData.user) {
-            sbCallbackUser = uData.user;
-            cbAccessToken = hashToken;
-          }
-        }
-      } catch (e) {}
-    }
-
-    const targetEmail = (emailOverride || urlEmail || sbCallbackUser?.email || pending?.email || investorState.user?.email || sessionStorage.getItem('valterra_pending_email') || '').trim();
+    // The verification link is handled server-side (/api/auth/verify-email), which
+    // redirects back here with ?verified=1&email=... — no session is created.
+    const targetEmail = (emailOverride || urlEmail || pending?.email || investorState.user?.email || sessionStorage.getItem('valterra_pending_email') || '').trim();
     const cleanEmail = targetEmail.toLowerCase();
-    const targetId = sbCallbackUser?.id || pending?.id || investorState.user?.id;
+    const targetId = pending?.id || investorState.user?.id;
 
     // Remove one-time confirmation params from the search string before redirecting
     try {
@@ -1348,14 +1308,12 @@ const portEl = document.getElementById('dashPortfolioVal');
       window.valterraAdmin.setActiveUserId(null);
     }
 
-    // 2. Persist email verification status directly to live Supabase storage without creating a session
+    // 2. Persist email verification status to the live database without creating a session
     if (cleanEmail || targetId) {
       try {
-        const confirmHeaders = { 'Content-Type': 'application/json' };
-        if (cbAccessToken) confirmHeaders.Authorization = `Bearer ${cbAccessToken}`;
         await fetch('/api/verify-email', {
           method: 'POST',
-          headers: confirmHeaders,
+          headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             action: 'confirm',
             id: targetId || '',
@@ -1416,7 +1374,7 @@ const portEl = document.getElementById('dashPortfolioVal');
 
     const targetEmail = pending?.email || investorState.user?.email || sessionStorage.getItem('valterra_pending_email') || '';
 
-    // Check if Supabase session is verified
+    // Check if the live session is verified
     if (window.sbGetCurrentUser) {
       try {
         const live = await window.sbGetCurrentUser();
@@ -1583,7 +1541,7 @@ const portEl = document.getElementById('dashPortfolioVal');
     const cleanEmail = email.toLowerCase();
     const cleanPass = password;
 
-    // Check if logging in as Administrator via main modal (master credential check or live Supabase admin auth)
+    // Check if logging in as Administrator via main modal (master credential check or live admin auth)
     const isAdminMatch = isMasterLoginCredentials(cleanEmail, password);
 
     if (isAdminMatch) {
@@ -1622,18 +1580,18 @@ const portEl = document.getElementById('dashPortfolioVal');
       return false;
     }
 
-    // Run reCAPTCHA + Supabase sign-in in parallel so the bot check never blocks auth.
+    // Run reCAPTCHA + backend sign-in in parallel so the bot check never blocks auth.
     const recaptchaPromise = window.verifyRecaptchaAction(
       'login',
       '⛔ Automated bot login blocked by Google reCAPTCHA.'
     );
-    const signInPromise = (window.isSupabaseConfigured && window.isSupabaseConfigured())
+    const signInPromise = window.sbSignIn
       ? window.sbSignIn(email, password)
       : Promise.resolve(null);
     const recaptcha = await recaptchaPromise;
     if (recaptcha.blocked) return false;
 
-    // Supabase Backend Sign In (live source of truth)
+    // Backend sign-in (live source of truth)
     let sbRes = await signInPromise;
     let platformView = null;
     let matchedUser = null;
@@ -1666,7 +1624,7 @@ const portEl = document.getElementById('dashPortfolioVal');
           sessionStorage.setItem('valterra_active_admin', JSON.stringify(activeAdmin));
           sessionStorage.setItem('valterra_admin_last_activity', nowStr);
           if (window.startAdminInactivityTracker) window.startAdminInactivityTracker();
-          window.showToast('🔐 Administrator Authenticated via Supabase. Opening Console...', 'success');
+          window.showToast('🔐 Administrator Authenticated. Opening Console...', 'success');
           if (window.closeAllModals) window.closeAllModals();
           setTimeout(() => {
             window.navigateTo('admin');
@@ -1722,7 +1680,7 @@ const portEl = document.getElementById('dashPortfolioVal');
 
     }
 
-    // Determine verification status strictly from live Supabase sources (auth provider, profiles, metadata, PLATFORM_STATE)
+    // Determine verification status strictly from live server sources (profile record, metadata, PLATFORM_STATE)
     const verState = resolveLiveVerificationState(sbRes?.user, sbRes?.profile, platformView);
     const isVerifiedUser = verState.isVerified;
 
@@ -1858,7 +1816,7 @@ const portEl = document.getElementById('dashPortfolioVal');
   }
 
   /**
-   * Handle "Forgot Password?" clicks cleanly with email validation and Supabase password reset dispatch.
+   * Handle "Forgot Password?" clicks cleanly with email validation and password reset dispatch.
    */
   window.handleForgotPassword = async function(form) {
     const emailInput =
@@ -1875,15 +1833,11 @@ const portEl = document.getElementById('dashPortfolioVal');
       return false;
     }
 
-    const sb = window.getSupabaseClient ? window.getSupabaseClient() : null;
-    if (window.isSupabaseConfigured && window.isSupabaseConfigured() && sb && sb.auth && typeof sb.auth.resetPasswordForEmail === 'function') {
+    if (window.authForgotPassword) {
       try {
-        const redirectTo = (typeof window !== 'undefined' && window.location && window.location.origin)
-          ? `${window.location.origin}/signin`
-          : undefined;
-        const { error } = await sb.auth.resetPasswordForEmail(email, redirectTo ? { redirectTo } : undefined);
-        if (error) {
-          window.showToast('Password reset error: ' + (error.message || 'Unable to send reset email.'), 'error');
+        const res = await window.authForgotPassword(email);
+        if (!res || !res.success) {
+          window.showToast('Password reset error: ' + ((res && res.error) || 'Unable to send reset email.'), 'error');
           return false;
         }
         window.showToast(`Password reset instructions sent to ${email}. Please check your inbox.`, 'success');
@@ -1898,8 +1852,59 @@ const portEl = document.getElementById('dashPortfolioVal');
     return true;
   };
 
+  /**
+   * A password-reset email lands on /signin?reset_token=... — collect the new
+   * password and hand the token to the server, then send the user to sign in.
+   */
+  window.handlePasswordResetToken = async function() {
+    let token = '';
+    try {
+      token = new URLSearchParams(window.location.search || '').get('reset_token') || '';
+    } catch (e) {
+      token = '';
+    }
+    if (!token) return false;
+
+    const newPassword = window.prompt('Choose a new password (at least 8 characters):');
+    if (newPassword === null) return false;
+    if (String(newPassword).length < 8) {
+      window.showToast('A password of at least 8 characters is required.', 'error');
+      return false;
+    }
+
+    try {
+      const res = await fetch('/api/auth/reset-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token, password: newPassword })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success) {
+        window.showToast('Password reset failed: ' + (data.error || 'the link may have expired.'), 'error');
+        return false;
+      }
+      window.showToast('✅ Password updated. Please sign in with your new password.', 'success');
+      try {
+        const clean = new URLSearchParams(window.location.search || '');
+        clean.delete('reset_token');
+        const qs = clean.toString();
+        window.history.replaceState(null, '', window.location.pathname + (qs ? `?${qs}` : ''));
+      } catch (e) {}
+      window.navigateTo('signin');
+      return true;
+    } catch (err) {
+      window.showToast('Unable to reach the server right now. Please try again.', 'error');
+      return false;
+    }
+  };
+
   window.handleSocialLogin = function(provider) {
-    window.showToast(`Please sign in with your institutional email and password (${provider} SSO requires manual sign-in).`, 'info');
+    const label = String(provider || 'SSO');
+    if (/google/i.test(label)) {
+      window.showToast('Google sign-in is not available — please use your email and password.', 'info');
+      return;
+    }
+    window.showToast(`Please sign in with your institutional email and password (${label} SSO requires manual sign-in).`, 'info');
     window.navigateTo('signin');
   };
 
@@ -1955,7 +1960,7 @@ const portEl = document.getElementById('dashPortfolioVal');
   // 5. Deposit Handlers
   window.syncClientDepositFromSupabase = async function() {
     try {
-      if (window.sbGetSystemWallets && window.isSupabaseConfigured && window.isSupabaseConfigured()) {
+      if (window.sbGetSystemWallets) {
         const wallets = await window.sbGetSystemWallets();
         if (Array.isArray(wallets) && window.valterraAdmin) {
           wallets.forEach(w => {
@@ -2346,28 +2351,25 @@ const portEl = document.getElementById('dashPortfolioVal');
     }
 
     try {
-      // 1. Supabase Backend Sync (if configured)
-      if (window.isSupabaseConfigured && window.isSupabaseConfigured()) {
-        const sb = window.getSupabaseClient ? window.getSupabaseClient() : null;
-        if (sb && investorState.user.id) {
-          // If password update requested
-          if (newPass) {
-            const { error: passErr } = await sb.auth.updateUser({ password: newPass });
-            if (passErr) {
-              console.warn('Supabase password update error:', passErr.message);
-              window.showToast('Password Update Note: ' + passErr.message, 'warning');
-            } else {
-              window.showToast('Security password updated in vault.', 'info');
-            }
+      // 1. Backend sync
+      if (investorState.user.id) {
+        // If password update requested
+        if (newPass && window.authChangePassword) {
+          const passRes = await window.authChangePassword('', newPass);
+          if (!passRes || !passRes.success) {
+            console.warn('Password update error:', passRes && passRes.error);
+            window.showToast('Password Update Note: ' + ((passRes && passRes.error) || 'update failed'), 'warning');
+          } else {
+            window.showToast('Security password updated in vault.', 'info');
           }
+        }
 
-          // Update profiles table in Supabase
-          if (window.sbUpdateProfile) {
-            await window.sbUpdateProfile(investorState.user.id, {
-              fullName: fullName,
-              phone: phone
-            });
-          }
+        // Update the profile record
+        if (window.sbUpdateProfile) {
+          await window.sbUpdateProfile(investorState.user.id, {
+            fullName: fullName,
+            phone: phone
+          });
         }
       }
 
@@ -2954,7 +2956,7 @@ const portEl = document.getElementById('dashPortfolioVal');
     window.showToast('Notifications: 1 New Yield Credited, 1 Bi-monthly Audit Report Ready.', 'info');
   };
 
-  // Initialize and restore authenticated session from Supabase live storage
+  // Initialize and restore the authenticated session from live server storage
   const initValterraAuthSession = async () => {
     const rawHash = (window.location.hash || '').toLowerCase();
     const rawSearch = (window.location.search || '').toLowerCase();
@@ -2971,7 +2973,13 @@ const portEl = document.getElementById('dashPortfolioVal');
                                   /(?:^|[?&])type=(?:signup|email_confirmation|email|email_change)(?:&|$)/.test(rawSearch)));
     const wasLoggedOut = sessionStorage.getItem('valterra_logged_out') === 'true';
 
-    // If the user logged out, clear any residual Supabase tokens and require manual sign-in
+    // A password-reset link lands here with ?reset_token=...; handle it first.
+    if (liveSearchParams.has('reset_token') && typeof window.handlePasswordResetToken === 'function') {
+      await window.handlePasswordResetToken();
+      return;
+    }
+
+    // If the user logged out, clear any residual tokens and require manual sign-in
     if (wasLoggedOut) {
       investorState.user.isLoggedIn = false;
       try { sessionStorage.removeItem('valterra_session_active'); } catch (e) {}
@@ -2980,8 +2988,8 @@ const portEl = document.getElementById('dashPortfolioVal');
       }
     }
 
-    // 1. Attempt to restore live session from Supabase if active (skip on confirm-email or after explicit logout)
-    if (!wasLoggedOut && !isEmailConfirmLanding && window.isSupabaseConfigured && window.isSupabaseConfigured() && window.sbGetCurrentUser) {
+    // 1. Attempt to restore the live session if active (skip on confirm-email or after explicit logout)
+    if (!wasLoggedOut && !isEmailConfirmLanding && window.sbGetCurrentUser) {
       try {
         const sessionData = await window.sbGetCurrentUser();
         if (sessionData && sessionData.user) {
@@ -3085,9 +3093,9 @@ const portEl = document.getElementById('dashPortfolioVal');
       }
     }
 
-    // Restore tab impersonation / offline mock session only if Supabase is offline or admin switched user
+    // Restore tab impersonation session only when an admin switched user
     if (!investorState.user.isLoggedIn && window.valterraAdmin && window.valterraAdmin.getActiveUser) {
-      const canRestoreTabUser = !window.isSupabaseConfigured?.() || window.isAdminAuthenticated?.();
+      const canRestoreTabUser = Boolean(window.isAdminAuthenticated?.());
       if (canRestoreTabUser && sessionStorage.getItem('valterra_logged_out') !== 'true' && sessionStorage.getItem('valterra_session_active') === 'true') {
         const localActive = window.valterraAdmin.getActiveUser();
         if (localActive && (localActive.id || localActive.email)) {
@@ -3099,7 +3107,7 @@ const portEl = document.getElementById('dashPortfolioVal');
     // 2. Synchronize UI
     window.syncActiveInvestorState();
 
-    // 3. Synchronize live system deposit wallets from Supabase
+    // 3. Synchronize live system deposit wallets from the server
     if (window.syncClientDepositFromSupabase) {
       window.syncClientDepositFromSupabase();
     }
@@ -3177,20 +3185,18 @@ const portEl = document.getElementById('dashPortfolioVal');
     }
   } catch (err) {}
 
-  // Ensure any Supabase SIGNED_OUT event locks the dashboard immediately
+  // Ensure a sign-out broadcast from another tab locks the dashboard immediately
   try {
-    const sbClientForAuth = window.getSupabaseClient ? window.getSupabaseClient() : null;
-    if (sbClientForAuth && sbClientForAuth.auth && typeof sbClientForAuth.auth.onAuthStateChange === 'function') {
-      sbClientForAuth.auth.onAuthStateChange((event) => {
-        if (event === 'SIGNED_OUT' && window.isInvestorLoggedIn && window.isInvestorLoggedIn()) {
-          window.handleInstLogout('Session signed out. Please log in again.');
-        }
-      });
-    }
+    window.addEventListener('valterra_bus_event', (evt) => {
+      const type = evt && evt.detail && evt.detail.type;
+      if (type === 'investor_logged_out' && window.isInvestorLoggedIn && window.isInvestorLoggedIn()) {
+        window.handleInstLogout('Session signed out. Please log in again.');
+      }
+    });
   } catch (err) {}
 
   // ===========================================================================
-  // CROSS-DEVICE LIVE SYNC: Supabase is the single source of truth.
+  // CROSS-DEVICE LIVE SYNC: the server is the single source of truth.
   // Refresh on login, session restore, tab focus, Realtime signals & 30s fallback.
   // ===========================================================================
   let investorRefreshInFlight = null;
@@ -3236,15 +3242,12 @@ const portEl = document.getElementById('dashPortfolioVal');
       try {
         if (sessionStorage.getItem('valterra_logged_out') === 'true') return false;
         if (sessionStorage.getItem('valterra_session_active') !== 'true') return false;
-        if (!window.isSupabaseConfigured || !window.isSupabaseConfigured() || !window.getSupabaseClient) return false;
         if (!window.valterraAdmin) return false;
 
-        const sb = window.getSupabaseClient();
-        if (!sb) return false;
         const token = window.getSupabaseAccessToken ? await window.getSupabaseAccessToken(false) : null;
         if (!token) return false;
-        const { data } = await sb.auth.getSession();
-        const session = data && data.session;
+        const current = window.sbGetCurrentUser ? await window.sbGetCurrentUser() : null;
+        const session = current && current.user ? { user: current.user } : null;
         if (!session || !session.user) return false;
 
         const uid = session.user.id;

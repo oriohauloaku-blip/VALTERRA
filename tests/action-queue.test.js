@@ -15,6 +15,7 @@ import {
   HttpError
 } from '../server/core.js';
 import { handleVerifyEmail } from '../server/verify-email.js';
+import { createFakeDb } from './helpers/fake-db.js';
 
 const alice = { id: 'aaaaaaaa-0000-0000-0000-000000000001', email: 'alice@example.com', isAdmin: false };
 const bob = { id: 'bbbbbbbb-0000-0000-0000-000000000002', email: 'bob@example.com', isAdmin: false };
@@ -195,112 +196,25 @@ test('Pending Action Queue: admin endpoint authorization guards against unauthor
   assert.equal(adminDelete.action, 'delete_pending_queue_item');
 });
 
-function createFakeSupabaseFetch({ initialState = {}, initialQueue = [], extraProfiles = [] } = {}) {
-  const db = {
-    profiles: [
-      { id: alice.id, email: alice.email, is_admin: false, status: 'active', is_verified: true, verification_status: 'verified', created_at: new Date().toISOString() },
-      { id: bob.id, email: bob.email, is_admin: false, status: 'active', is_verified: true, verification_status: 'verified', created_at: new Date().toISOString() },
-      { id: admin.id, email: admin.email, is_admin: true, status: 'active', is_verified: true, verification_status: 'verified', created_at: new Date().toISOString() },
-      ...extraProfiles
+function makeWorld({ initialState = {}, initialQueue = [], extraUsers = [] } = {}) {
+  const fake = createFakeDb({
+    users: [
+      { id: alice.id, email: alice.email, is_admin: false, is_verified: true, verification_status: 'verified', status: 'active' },
+      { id: bob.id, email: bob.email, is_admin: false, is_verified: true, verification_status: 'verified', status: 'active' },
+      { id: admin.id, email: admin.email, is_admin: true, is_verified: true, verification_status: 'verified', status: 'active' },
+      ...extraUsers
     ],
-    authUsers: {},
-    platformRow: {
-      address: JSON.stringify(initialState),
-      updated_at: '2026-12-01T00:00:00.000Z'
-    },
-    queueRows: initialQueue.slice()
-  };
-
-  const fetchImpl = async (url, init = {}) => {
-    const method = (init.method || 'GET').toUpperCase();
-    const u = String(url);
-
-    if (u.includes('/auth/v1/user')) {
-      const tok = String((init.headers && init.headers.Authorization) || '').replace(/^Bearer\s+/i, '');
-      const user = db.profiles.find((p) => p.id === tok || p.email === tok);
-      if (!user) return new Response('{}', { status: 401 });
-      return new Response(JSON.stringify({ id: user.id, email: user.email }), { status: 200 });
-    }
-
-    if (u.includes('/auth/v1/admin/users/') && method === 'GET') {
-      const idVal = decodeURIComponent(u.split('/').pop());
-      return new Response(JSON.stringify(db.authUsers[idVal] || { id: idVal, user_metadata: {} }), { status: 200 });
-    }
-
-    if (u.includes('/auth/v1/admin/users/') && method === 'PUT') {
-      const idVal = decodeURIComponent(u.split('/').pop());
-      const body = JSON.parse(init.body);
-      db.authUsers[idVal] = Object.assign({ id: idVal, user_metadata: {} }, db.authUsers[idVal], { user_metadata: body.user_metadata });
-      return new Response(JSON.stringify(db.authUsers[idVal]), { status: 200 });
-    }
-
-    if (u.includes('/rest/v1/profiles') && method === 'GET') {
-      const idMatch = /id=eq\.([^&]+)/.exec(u);
-      const emailMatch = /email=ilike\.([^&]+)/.exec(u);
-      const rows = db.profiles.filter((p) => {
-        if (idMatch) return p.id === decodeURIComponent(idMatch[1]);
-        if (emailMatch) return p.email.toLowerCase() === decodeURIComponent(emailMatch[1]).toLowerCase();
-        return false;
-      });
-      return new Response(JSON.stringify(rows), { status: 200 });
-    }
-
-    if (u.includes('/rest/v1/profiles') && method === 'PATCH') {
-      const idMatch = /id=eq\.([^&]+)/.exec(u);
-      const idVal = decodeURIComponent(idMatch[1]);
-      const body = JSON.parse(init.body);
-      const target = db.profiles.find((p) => p.id === idVal);
-      if (target) Object.assign(target, body);
-      return new Response(JSON.stringify(target ? [target] : []), { status: 200 });
-    }
-
-    if (u.includes('/rest/v1/system_wallets') && method === 'GET') {
-      return new Response(JSON.stringify([db.platformRow]), { status: 200 });
-    }
-
-    if (u.includes('/rest/v1/system_wallets') && method === 'PATCH') {
-      const body = JSON.parse(init.body);
-      db.platformRow = { address: body.address, updated_at: body.updated_at };
-      return new Response(JSON.stringify([db.platformRow]), { status: 200 });
-    }
-
-    if (u.includes('/rest/v1/pending_action_queue') && method === 'GET') {
-      return new Response(JSON.stringify(db.queueRows.slice()), { status: 200 });
-    }
-
-    if (u.includes('/rest/v1/pending_action_queue') && method === 'POST') {
-      const incoming = JSON.parse(init.body);
-      const items = Array.isArray(incoming) ? incoming : [incoming];
-      items.forEach((item) => {
-        const idx = db.queueRows.findIndex((r) => r.id === item.id);
-        if (idx === -1) db.queueRows.unshift(item);
-        else db.queueRows[idx] = Object.assign({}, db.queueRows[idx], item);
-      });
-      return new Response(JSON.stringify(items), { status: 201 });
-    }
-
-    if (u.includes('/rest/v1/pending_action_queue') && method === 'DELETE') {
-      const idMatch = /id=eq\.([^&]+)/.exec(u);
-      const statusMatch = /status=eq\.([^&]+)/.exec(u);
-      if (idMatch) {
-        const targetId = decodeURIComponent(idMatch[1]);
-        db.queueRows = db.queueRows.filter((r) => r.id !== targetId);
-      } else if (statusMatch) {
-        const targetStatus = decodeURIComponent(statusMatch[1]);
-        db.queueRows = db.queueRows.filter((r) => r.status !== targetStatus);
-      }
-      return new Response('[]', { status: 200 });
-    }
-
-    throw new Error(`Unexpected fetch ${method} ${u}`);
-  };
-
-  return { db, fetchImpl };
+    pending_action_queue: initialQueue,
+    platform_state: initialState
+  });
+  fake.aliceToken = fake.seedSession(alice.id);
+  fake.bobToken = fake.seedSession(bob.id);
+  fake.adminToken = fake.seedSession(admin.id);
+  return fake;
 }
 
 test('Unified sync: handlePlatformState mirrors investment plan deposits into pending_action_queue and merges across devices', async () => {
-  const { db, fetchImpl } = createFakeSupabaseFetch();
-  const env = { VITE_SUPABASE_URL: 'http://fake.supabase', SUPABASE_SERVICE_ROLE_KEY: 'srv_secret' };
+  const world = makeWorld();
 
   const invContract = {
     id: 'INV-8812-ACT',
@@ -326,26 +240,27 @@ test('Unified sync: handlePlatformState mirrors investment plan deposits into pe
 
   const res = await handlePlatformState({
     method: 'POST',
-    authorization: `Bearer ${alice.id}`,
+    authorization: `Bearer ${world.aliceToken}`,
     body: {
       ops: [
         { op: 'upsertDeposit', record: depRecord },
         { op: 'setInvestments', investments: [invContract] }
       ]
     },
-    env,
-    fetchImpl
+    env: {},
+    db: world.db
   });
 
   assert.equal(res.status, 200);
-  assert.equal(db.queueRows.length, 1);
-  assert.equal(db.queueRows[0].id, 'DEP-ALLOC-991122');
-  assert.equal(db.queueRows[0].plan_name, 'Gold Plan (18% Daily)');
-  assert.equal(JSON.parse(db.queueRows[0].notes).fundingMethod, 'balance');
-  assert.equal(JSON.parse(db.queueRows[0].notes).contractId, 'INV-8812-ACT');
+  assert.equal(world.tables.pending_action_queue.length, 1);
+  const queued = world.tables.pending_action_queue[0];
+  assert.equal(queued.id, 'DEP-ALLOC-991122');
+  assert.equal(queued.plan_name, 'Gold Plan (18% Daily)');
+  assert.equal(JSON.parse(queued.notes).fundingMethod, 'balance');
+  assert.equal(JSON.parse(queued.notes).contractId, 'INV-8812-ACT');
 
   // Also synthesize any unqueued Pending Approval contract in PLATFORM_STATE.userInvestments
-  const state = JSON.parse(db.platformRow.address);
+  const state = world.platformState;
   state.userInvestments[bob.id] = [{
     id: 'INV-7701-ACT',
     planName: 'Diamond Plan (20% Daily)',
@@ -355,9 +270,9 @@ test('Unified sync: handlePlatformState mirrors investment plan deposits into pe
     coin: 'ETH'
   }];
   state.userInvestments[bob.email] = state.userInvestments[bob.id];
-  db.platformRow.address = JSON.stringify(state);
+  world.setPlatformState(state);
 
-  const unifiedQueue = await getUnifiedPendingQueue({ url: 'http://fake.supabase', serviceKey: 'srv_secret' }, fetchImpl);
+  const unifiedQueue = await getUnifiedPendingQueue(world.db);
   assert.equal(unifiedQueue.length, 2);
   const bobRow = unifiedQueue.find((r) => r.plan_name === 'Diamond Plan (20% Daily)');
   assert.ok(bobRow, 'Unqueued Pending Approval investment contract must appear in unified Pending Action Queue');
@@ -366,33 +281,31 @@ test('Unified sync: handlePlatformState mirrors investment plan deposits into pe
   assert.equal(bobRow.status, 'Pending');
 
   // Deleting an item removes it from both pending_action_queue and PLATFORM_STATE tombstones
-  await deleteUnifiedQueueItem({ url: 'http://fake.supabase', serviceKey: 'srv_secret' }, 'DEP-PLAN-INV7701ACT', admin, fetchImpl);
-  const afterDelete = await getUnifiedPendingQueue({ url: 'http://fake.supabase', serviceKey: 'srv_secret' }, fetchImpl);
+  await deleteUnifiedQueueItem(world.db, 'DEP-PLAN-INV7701ACT', admin);
+  const afterDelete = await getUnifiedPendingQueue(world.db);
   assert.equal(afterDelete.length, 1);
-  assert.equal(JSON.parse(db.platformRow.address).deletedDeposits.includes('DEP-PLAN-INV7701ACT'), true);
+  assert.equal(world.platformState.deletedDeposits.includes('DEP-PLAN-INV7701ACT'), true);
 
   // Resetting clears Pending items from both stores without resurrecting demo seeds
-  await resetUnifiedPendingQueue({ url: 'http://fake.supabase', serviceKey: 'srv_secret' }, fetchImpl);
-  const afterReset = await getUnifiedPendingQueue({ url: 'http://fake.supabase', serviceKey: 'srv_secret' }, fetchImpl);
+  await resetUnifiedPendingQueue(world.db);
+  const afterReset = await getUnifiedPendingQueue(world.db);
   assert.equal(afterReset.length, 0);
 });
 
 test('Unified sync: signup init_pending persists selected investment plan even without session token', async () => {
   const newUserId = 'dddddddd-0000-0000-0000-000000000099';
-  const { db, fetchImpl } = createFakeSupabaseFetch({
-    extraProfiles: [
-      {
-        id: newUserId,
-        email: 'newplan@valterra.test',
-        is_admin: false,
-        status: 'pending',
-        is_verified: false,
-        verification_status: 'pending',
-        created_at: new Date().toISOString()
-      }
-    ]
+  const world = makeWorld({
+    extraUsers: [{
+      id: newUserId,
+      email: 'newplan@valterra.test',
+      is_admin: false,
+      status: 'pending',
+      is_verified: false,
+      verification_status: 'pending',
+      // A fresh registration: init_pending is only allowed inside the signup window.
+      created_at: new Date().toISOString()
+    }]
   });
-  const env = { VITE_SUPABASE_URL: 'http://fake.supabase', SUPABASE_SERVICE_ROLE_KEY: 'srv_secret' };
 
   const res = await handleVerifyEmail({
     method: 'POST',
@@ -423,19 +336,19 @@ test('Unified sync: signup init_pending persists selected investment plan even w
         date: 'Dec 1, 2026'
       }
     },
-    env,
-    fetchImpl
+    env: {},
+    db: world.db
   });
 
   assert.equal(res.status, 200);
-  const state = JSON.parse(db.platformRow.address);
+  const state = world.platformState;
   assert.equal(state.platformDeposits.length, 1);
   assert.equal(state.platformDeposits[0].status, 'Pending');
   assert.equal(state.platformDeposits[0].planName, 'Silver Plan (15% Daily)');
   assert.equal(state.userInvestments[newUserId][0].status, 'Pending Approval');
-  assert.equal(db.queueRows.length, 1);
-  assert.equal(db.queueRows[0].id, 'DEP-PLAN-SIGNUP1');
-  assert.equal(db.queueRows[0].status, 'Pending');
+  assert.equal(world.tables.pending_action_queue.length, 1);
+  assert.equal(world.tables.pending_action_queue[0].id, 'DEP-PLAN-SIGNUP1');
+  assert.equal(world.tables.pending_action_queue[0].status, 'Pending');
 });
 
 test('Submit Deposit & Start My Plan: executeCryptoInvestment handles guests, validation, and logged-in users', async () => {

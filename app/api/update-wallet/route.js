@@ -1,5 +1,6 @@
 import { handleUpdateWallet } from '../../../server/wallet.js';
 import { jsonApiResponse, optionsApiResponse, safeReadJson } from '../../../lib/api-utils.js';
+import { bearerFromRequest } from '../../../lib/auth.js';
 
 export const dynamic = 'force-dynamic';
 
@@ -7,7 +8,7 @@ async function dispatch(request) {
   const body = await safeReadJson(request);
   const result = await handleUpdateWallet({
     method: request.method,
-    authorization: request.headers.get('authorization'),
+    authorization: bearerFromRequest(request),
     body,
     env: process.env
   });

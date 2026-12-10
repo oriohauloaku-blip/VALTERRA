@@ -1,7 +1,0 @@
-# Cloudflare Pages SPA Redirect Rules
-/dashboard      /index.html   200
-/admin          /index.html   200
-/admin-signup   /index.html   200
-/signin         /index.html   200
-/signup         /index.html   200
-/*              /index.html   200

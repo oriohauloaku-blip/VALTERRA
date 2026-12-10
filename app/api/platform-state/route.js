@@ -1,5 +1,6 @@
 import { handlePlatformState } from '../../../server/core.js';
 import { jsonApiResponse, optionsApiResponse, safeReadJson } from '../../../lib/api-utils.js';
+import { bearerFromRequest } from '../../../lib/auth.js';
 
 export const dynamic = 'force-dynamic';
 
@@ -7,7 +8,7 @@ async function dispatch(request, needsBody = false) {
   const body = needsBody ? await safeReadJson(request) : undefined;
   const result = await handlePlatformState({
     method: request.method,
-    authorization: request.headers.get('authorization'),
+    authorization: bearerFromRequest(request),
     body,
     env: process.env
   });

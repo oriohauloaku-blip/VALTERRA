@@ -1,5 +1,6 @@
 import { handleVerifyEmail } from '../../../server/verify-email.js';
 import { jsonApiResponse, optionsApiResponse, safeReadJson } from '../../../lib/api-utils.js';
+import { bearerFromRequest } from '../../../lib/auth.js';
 
 export const dynamic = 'force-dynamic';
 
@@ -9,7 +10,7 @@ async function dispatch(request, needsBody = false) {
   const body = needsBody ? await safeReadJson(request) : {};
   const result = await handleVerifyEmail({
     method: request.method,
-    authorization: request.headers.get('authorization'),
+    authorization: bearerFromRequest(request),
     body,
     query,
     env: process.env
