@@ -116,11 +116,27 @@ if (!appUrl) {
   warn('APP_URL is not set.', 'Verification and reset links will fall back to http://localhost:3000.');
 }
 
+// ---------------------------------------------------------------- neon auth
+if (!String(env.NEON_AUTH_BASE_URL || '').trim()) {
+warn(
+'NEON_AUTH_BASE_URL is not set — Neon Auth sessions cannot be validated.',
+'Run `neon deploy` (auth: true in neon.ts) to enable Neon Auth.'
+);
+} else {
+console.log(' ✓ Neon Auth configured');
+}
+if (!String(env.NEON_AUTH_COOKIE_SECRET || '').trim()) {
+warn(
+'NEON_AUTH_COOKIE_SECRET is not set — the Neon Auth proxy will return 503.',
+'Generate one: openssl rand -base64 32'
+);
+}
+
 // -------------------------------------------------------------------- smtp
 if (!String(env.SMTP_HOST || '').trim()) {
   warn(
-    'SMTP is not configured — verification and password-reset links are logged to the server console.',
-    'Set SMTP_HOST / SMTP_USER / SMTP_PASS / SMTP_FROM to send real email.'
+    'SMTP is not configured — legacy verification/reset links are logged to the console (Neon Auth sends its own mail; custom SMTP is set in the Neon Console for production).',
+    'Set SMTP_HOST / SMTP_USER / SMTP_PASS / SMTP_FROM only for legacy app mail.'
   );
 } else {
   console.log(` ✓ SMTP configured (${env.SMTP_HOST}:${env.SMTP_PORT || 587})`);
