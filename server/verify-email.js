@@ -155,7 +155,7 @@ export async function validateEmailMx({ email, fetchImpl = fetch }) {
   return { status: 200, body: { valid: true, email: rawEmail, domain } };
 }
 
-export async function handleVerifyEmail({ method, authorization, body, query, env = {}, db = null, fetchImpl = fetch }) {
+export async function handleVerifyEmail({ method, authorization, body, query, env = {}, db = null, fetchImpl = fetch, request = null }) {
   const data = body && typeof body === 'object' ? body : {};
   const action = String(data.action || '').trim().toLowerCase();
 
@@ -177,7 +177,7 @@ export async function handleVerifyEmail({ method, authorization, body, query, en
       }
 
       if (action === 'init_pending') {
-        const caller = authorization ? await getCaller(cfg.db, authorization).catch(() => null) : null;
+        const caller = await getCaller(cfg.db, authorization, request).catch(() => null);
         const createdMs = Date.parse(user.created_at || '');
         const isFreshSignup = !Number.isNaN(createdMs) && (Date.now() - createdMs) <= RECENT_SIGNUP_WINDOW_MS;
         const isOwnCaller = Boolean(caller && caller.id === user.id);
