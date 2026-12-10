@@ -1598,8 +1598,13 @@ const portEl = document.getElementById('dashPortfolioVal');
     if (sbRes) {
       if (!sbRes.success && !sbRes.mock) {
         const errMsg = sbRes.error || 'Invalid email or password';
-        if (/email not confirmed/i.test(errMsg)) {
-          window.showToast('Login Failed: Email not confirmed. Please open the verification link sent to your inbox.', 'warning');
+        if (sbRes.code === 'email_not_verified' || /email not confirmed|verify.*email|email.*verif/i.test(errMsg)) {
+          try {
+            sessionStorage.setItem('valterra_pending_email', cleanEmail);
+            sessionStorage.setItem('valterra_pending_verification', JSON.stringify({ id: investorState.user.id || '', name: investorState.user.name || '', email: cleanEmail }));
+          } catch (e) {}
+          window.showToast('Please verify your email address before signing in. Check your inbox, then try again.', 'warning');
+          window.navigateTo('verify-email');
         } else {
           window.showToast('Login Failed: ' + errMsg, 'error');
         }
@@ -1754,7 +1759,31 @@ const portEl = document.getElementById('dashPortfolioVal');
       investorState.user.verification_status = 'pending';
     }
 
-    // Proceed directly to the authenticated destination without post-sign-in email verification redirects
+    // Unverified accounts must complete email verification before dashboard access.
+    if (!isVerifiedUser && sbRes && sbRes.profile && sbRes.profile.is_verified !== true) {
+      if (matchedUser) {
+        matchedUser.is_verified = false;
+        matchedUser.verification_status = 'pending';
+        if (window.valterraAdmin && window.valterraAdmin.saveUsers) window.valterraAdmin.saveUsers();
+      }
+      investorState.user.is_verified = false;
+      investorState.user.verification_status = 'pending';
+      investorState.user.isLoggedIn = false;
+      try {
+        sessionStorage.setItem('valterra_pending_email', cleanEmail);
+        sessionStorage.setItem('valterra_pending_verification', JSON.stringify({ id: matchedUser?.id || investorState.user.id || '', name: matchedUser?.name || investorState.user.name || '', email: cleanEmail }));
+        sessionStorage.removeItem('valterra_session_active');
+        sessionStorage.removeItem('valterra_active_user_id');
+        sessionStorage.setItem('valterra_logged_out', 'true');
+      } catch (e) {}
+      if (window.valterraAdmin) window.valterraAdmin.setActiveUserId(null);
+      if (window.syncActiveInvestorState) window.syncActiveInvestorState();
+      window.showToast('Please verify your email address before signing in. Check your inbox for the confirmation link.', 'warning');
+      window.navigateTo('verify-email');
+      return false;
+    }
+
+    // Proceed directly to the authenticated destination
     if (matchedUser) {
       window.valterraAdmin.setActiveUserId(matchedUser.id);
     }
