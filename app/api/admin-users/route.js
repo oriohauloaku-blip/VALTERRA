@@ -14,7 +14,8 @@ async function dispatch(request, needsBody = false) {
     authorization: bearerFromRequest(request),
     query,
     body,
-    env: process.env
+    env: process.env,
+    request
   });
 
   return jsonApiResponse(result.body, result.status);

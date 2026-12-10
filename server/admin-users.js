@@ -395,10 +395,11 @@ export async function handleAdminUsers({
   query = {},
   body = {},
   env = {},
-  db = null
+  db = null,
+ request = null
 }) {
   const upperMethod = String(method || 'GET').toUpperCase();
-  const gate = await guardAdminUsers({ method: upperMethod, authorization, body, env, db });
+  const gate = await guardAdminUsers({ method: upperMethod, authorization, body, env, db, request });
   if (!gate.ok) {
     return { status: gate.status, body: gate.body };
   }

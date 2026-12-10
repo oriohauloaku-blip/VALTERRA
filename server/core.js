@@ -5,7 +5,8 @@
 // from the users table, so a client can never influence it.
 
 import { HttpError, requireCaller, requireAdmin, pick } from '../lib/http.js';
-import { getSessionUser } from '../lib/auth.js';
+import { getSessionUser, resolveCallerByEmail } from '../lib/auth.js';
+import { getNeonSessionUser } from '../lib/neon-auth.js';
 import { db as defaultDb } from '../lib/db.js';
 import {
   applyOperation,
@@ -60,11 +61,20 @@ export function getServerConfig(env = {}, db = null) {
  * Resolve the caller from an `Authorization: Bearer <session token>` header.
  * Returns null when the header is missing or the session is not valid.
  */
-export async function getCaller(db, authorizationHeader) {
+export async function getCaller(db, authorizationHeader, request = null) {
+  // Neon Auth cookie session first (browser client signs in there), linked
+  // to the app user by email; legacy bearer token as fallback.
+  if (request) {
+    const neonUser = await getNeonSessionUser(request).catch(() => null);
+    if (neonUser?.email) {
+      const linked = await resolveCallerByEmail(db, neonUser).catch(() => null);
+      if (linked) return linked;
+    }
+  }
   const match = /^Bearer\s+(.+)$/i.exec(String(authorizationHeader || '').trim());
   if (!match) return null;
   const token = match[1].trim();
-  if (!token) return null;
+  if (!token || token === 'cookie-session') return null;
   return getSessionUser(db, token);
 }
 
@@ -464,13 +474,13 @@ async function hydrateContractsFromTable(db, state, caller) {
   });
 }
 
-export async function handlePlatformState({ method, authorization, body, env, db = null }) {
+export async function handlePlatformState({ method, authorization, body, env, db = null, request = null }) {
   try {
     const m = String(method || '').toUpperCase();
     if (m !== 'GET' && m !== 'POST') throw new HttpError(405, 'Method not allowed');
 
     const cfg = getServerConfig(env, db);
-    const caller = requireCaller(await getCaller(cfg.db, authorization));
+    const caller = requireCaller(await getCaller(cfg.db, authorization, request));
 
     if (m === 'GET') {
       const state = await readPlatformState(cfg.db);
@@ -523,10 +533,10 @@ export async function listAdminUsersWithAuthSync(db) {
  * Gate in front of the /api/admin-users handlers.
  * Returns { ok: true, body, caller, db } to continue, or { ok: false, status, body }.
  */
-export async function guardAdminUsers({ method, authorization, body, env, db = null }) {
+export async function guardAdminUsers({ method, authorization, body, env, db = null, request = null }) {
   try {
     const cfg = getServerConfig(env, db);
-    const caller = await getCaller(cfg.db, authorization);
+    const caller = await getCaller(cfg.db, authorization, request);
     const allowedBody = authorizeAdminUsersRequest(method, body, caller);
     return { ok: true, body: allowedBody, caller, db: cfg.db };
   } catch (err) {
@@ -536,10 +546,10 @@ export async function guardAdminUsers({ method, authorization, body, env, db = n
 }
 
 /** Gate for admin-only endpoints such as /api/update-wallet. */
-export async function guardAdminOnly({ authorization, env, db = null }) {
+export async function guardAdminOnly({ authorization, env, db = null, request = null }) {
   try {
     const cfg = getServerConfig(env, db);
-    requireAdmin(await getCaller(cfg.db, authorization));
+    requireAdmin(await getCaller(cfg.db, authorization, request));
     return { ok: true, db: cfg.db };
   } catch (err) {
     const status = err instanceof HttpError ? err.status : 500;

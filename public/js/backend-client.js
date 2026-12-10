@@ -67,6 +67,10 @@
 
   async function request(path, init) {
     const options = Object.assign({}, init || {});
+    // Always send cookies: Neon Auth session lives in httpOnly __Secure-
+    // cookies, and the server bridge resolves the caller from them
+    // (legacy bearer token still sent when present during cutover).
+    if (options.credentials === undefined) options.credentials = 'include';
     const headers = Object.assign({ 'Content-Type': 'application/json' }, options.headers || {});
     const token = getToken();
     if (token) headers.Authorization = `Bearer ${token}`;
@@ -108,21 +112,39 @@
     }
   };
 
+  // Sign in via Neon Auth (cookies set by the catch-all proxy), then load
+  // the app profile through the bridge. Falls back to legacy login.
   window.authSignIn = async function (email, password) {
     try {
-      const res = await request('/api/auth/login', { method: 'POST', body: { email, password } });
+      const res = await request('/api/auth/sign-in/email', { method: 'POST', body: { email, password } });
       const data = await readJson(res);
-      if (!res.ok || !data.success) {
-        return { success: false, error: data.error || 'Invalid email or password', code: data.code, user: data.user };
+      if (res.ok && data && data.user) {
+        const me = await window.authGetCurrentUser().catch(() => null);
+        if (me && me.profile) {
+          cookieSession = true;
+          return { success: true, user: me.user, session: me.session, profile: me.profile };
+        }
+        // Neon session exists but no app profile yet: treat as signed in
+        // with the Neon identity (bridge creates the row on next call).
+        cookieSession = true;
+        setStoredUser({ id: data.user.id, email: data.user.email, full_name: data.user.name });
+        return { success: true, user: shapeUser({ id: data.user.id, email: data.user.email }), session: { access_token: COOKIE_SENTINEL, user: shapeUser(data.user) }, profile: null };
       }
-      setToken(data.token);
-      setStoredUser(data.user);
+      // Legacy fallback (accounts not yet migrated to Neon Auth).
+      const legacyRes = await request('/api/auth/login', { method: 'POST', body: { email, password } });
+      const legacy = await readJson(legacyRes);
+      if (!legacyRes.ok || !legacy.success) {
+        const msg = (data && (data.message || data.error)) || legacy.error || 'Invalid email or password';
+        return { success: false, error: msg, code: legacy.code, user: legacy.user };
+      }
+      setToken(legacy.token);
+      setStoredUser(legacy.user);
       cookieSession = false;
       return {
         success: true,
-        user: shapeUser(data.user),
-        session: { access_token: data.token, user: shapeUser(data.user), expires_at: data.expires_at },
-        profile: data.profile
+        user: shapeUser(legacy.user),
+        session: { access_token: legacy.token, user: shapeUser(legacy.user), expires_at: legacy.expires_at },
+        profile: legacy.profile
       };
     } catch (err) {
       return { success: false, error: err.message || 'Sign in failed' };
@@ -131,6 +153,7 @@
 
   window.authSignOut = async function () {
     clearLocalSession();
+    try { await request('/api/auth/sign-out', { method: 'POST' }); } catch (e) {}
     try {
       await request('/api/auth/logout', { method: 'POST' });
     } catch (e) {}

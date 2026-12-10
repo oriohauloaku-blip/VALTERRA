@@ -10,7 +10,8 @@ async function dispatch(request, needsBody = false) {
     method: request.method,
     authorization: bearerFromRequest(request),
     body,
-    env: process.env
+    env: process.env,
+request
   });
   return jsonApiResponse(result.body, result.status);
 }

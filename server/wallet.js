@@ -12,14 +12,15 @@ export async function handleUpdateWallet({
   authorization,
   body = {},
   env = {},
-  db = null
+  db = null,
+ request = null
 }) {
   const upperMethod = String(method || 'GET').toUpperCase();
   if (upperMethod !== 'POST' && upperMethod !== 'PATCH') {
     return { status: 405, body: { success: false, error: 'Method not allowed' } };
   }
 
-  const gate = await guardAdminOnly({ authorization, env, db });
+  const gate = await guardAdminOnly({ authorization, env, db, request });
   if (!gate.ok) {
     return { status: gate.status, body: gate.body };
   }
