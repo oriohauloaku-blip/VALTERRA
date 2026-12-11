@@ -39,11 +39,9 @@ test('Next.js stack: public env exposes only browser-safe values', () => {
   assert.equal(JSON.stringify(leaked).includes('postgresql://'), false);
 });
 
-test('Next.js stack: Vercel config, App Router routes and proxy stay aligned', () => {
-  const vercel = JSON.parse(fs.readFileSync(path.resolve('vercel.json'), 'utf8'));
-  assert.equal(vercel.framework, 'nextjs');
-  assert.equal(vercel.outputDirectory, '.next', 'Vercel config must override any legacy dist Output Directory with .next');
-  assert.equal(fs.existsSync(path.resolve('api')), false, 'Legacy root api/ directory must be removed to avoid Vercel collision with app/api/');
+test('Next.js stack: App Router routes and proxy stay aligned', () => {
+ assert.equal(fs.existsSync(path.resolve('vercel.json')), false, 'No Opus hosting config; the repo deploys without a platform config file');
+ assert.equal(fs.existsSync(path.resolve('api')), false, 'Legacy root api/ directory must be removed to avoid Vercel collision with app/api/');
   assert.equal(fs.existsSync(path.resolve('functions')), false, 'The Cloudflare Pages functions/ tree is gone; app/api/ is the only backend');
 
   const requiredRoutes = [
