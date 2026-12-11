@@ -81,17 +81,19 @@ export async function POST(request) {
     return NextResponse.json({ success: false, error: err.message || 'Could not create the account' }, { status: 500 });
   }
 
-  // Neon Auth sends the confirmation email itself; only fall back to the app
-  // mailer when Neon Auth did not create the identity.
+  // Always send the app verification email for unverified accounts. Neon Auth
+  // creates the identity, but the confirmation link this app verifies must come
+  // from email_verifications; relying on Neon alone left signups with no email.
   try {
-    if (neon.ok) throw { skip: true };
-    const { token } = await createToken(db, 'email_verifications', user.id, DAY_MS);
-    const mailResult = await sendVerificationEmail({ to: user.email, name: user.full_name, token });
-    if (!mailResult.sent) {
-      console.error(`[register] confirmation email NOT SENT (${mailResult.reason || 'failed'}) to ${user.email}`);
+    if (!user.is_verified) {
+      const { token } = await createToken(db, 'email_verifications', user.id, DAY_MS);
+      const mailResult = await sendVerificationEmail({ to: user.email, name: user.full_name, token });
+      if (!mailResult.sent) {
+        console.error(`[register] confirmation email NOT SENT (${mailResult.reason || 'failed'}) to ${user.email}`);
+      }
     }
   } catch (err) {
-    if (!err?.skip) console.error('[register] could not send verification email:', err.message);
+    console.error('[register] could not send verification email:', err.message);
   }
 
   return NextResponse.json(
