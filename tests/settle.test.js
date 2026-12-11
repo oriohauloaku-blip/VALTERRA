@@ -186,3 +186,40 @@ test('the contract is written to the blob before the profile is credited', async
   assert.equal(state.userInvestments[USER_ID][0].id, 'INV-7777-ACT');
   assert.equal(state.userTransactions[USER_ID][0].txid, 'TX-3');
 });
+
+test('a duplicate settle for the same deposit is refused and does not double-credit', async () => {
+const world = makeWorld();
+world.tables.pending_action_queue.push({ id: 'DEP-DUP', status: 'Pending', user_id: USER_ID });
+const body = {
+action: 'approve_deposit', depositId: 'DEP-DUP', userId: USER_ID, userEmail: 'alice@example.com',
+amount: 1000, planName: 'Bronze Plan (10% Daily)', dailyRate: 0.1, dailyProfit: 100,
+coin: 'BTC', fundingMethod: 'crypto', isPlan: true, contractId: 'INV-DUP',
+txid: 'TX-DUP', txType: 'Plan Investment Approved', txDate: 'Dec 6, 2026'
+};
+const first = await settle(world, body);
+assert.equal(first.status, 200);
+const afterFirst = JSON.stringify(user(world));
+const txCount = world.tables.transactions.length;
+const second = await settle(world, body);
+assert.equal(second.status, 409);
+assert.equal(second.body.code, 'already_settled');
+assert.equal(JSON.stringify(user(world)), afterFirst, 'second settle must not move money');
+assert.equal(world.tables.transactions.length, txCount, 'second settle must not write a ledger row');
+assert.equal(world.tables.pending_action_queue.find((r) => r.id === 'DEP-DUP').status, 'Completed');
+});
+
+test('a failed settle releases the queue claim so it can be retried', async () => {
+const world = makeWorld();
+world.tables.pending_action_queue.push({ id: 'DEP-RETRY', status: 'Pending', user_id: USER_ID });
+const realWithTransaction = world.db.withTransaction;
+world.db.withTransaction = async (fn) => { throw new Error('blob write failed'); };
+const res = await settle(world, {
+action: 'approve_deposit', depositId: 'DEP-RETRY', userId: USER_ID, userEmail: 'alice@example.com',
+amount: 1000, planName: 'Bronze Plan (10% Daily)', dailyRate: 0.1, dailyProfit: 100,
+coin: 'BTC', fundingMethod: 'crypto', isPlan: true, contractId: 'INV-RETRY', txid: 'TX-RETRY'
+});
+world.db.withTransaction = realWithTransaction;
+assert.equal(res.status, 503);
+assert.equal(world.tables.pending_action_queue.find((r) => r.id === 'DEP-RETRY').status, 'Pending', 'claim released for retry');
+assert.equal(user(world).balance, 1000, 'no money moved');
+});

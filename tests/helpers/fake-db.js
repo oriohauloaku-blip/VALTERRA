@@ -180,7 +180,28 @@ export function createFakeDb(seed = {}) {
       );
       return { rows: [] };
     }
-    if (sql.startsWith('update pending_action_queue set status')) {
+    if (sql.startsWith('select id, status from pending_action_queue where id = $1')) {
+const row = tables.pending_action_queue.find((r) => r.id === params[0]);
+return { rows: row ? [{ id: row.id, status: row.status }] : [] };
+}
+if (sql.startsWith("update pending_action_queue set status = 'completed'")) {
+const row = tables.pending_action_queue.find((r) => r.id === params[0]);
+if (row && row.status === 'Pending') {
+row.status = 'Completed';
+row.settled_at = params[1];
+return { rows: [{ id: row.id }] };
+}
+return { rows: [] };
+}
+if (sql.startsWith("update pending_action_queue set status = 'pending'")) {
+const row = tables.pending_action_queue.find((r) => r.id === params[0]);
+if (row && row.status === 'Completed') {
+row.status = 'Pending';
+row.settled_at = null;
+}
+return { rows: [] };
+}
+if (sql.startsWith('update pending_action_queue set status')) {
       const row = tables.pending_action_queue.find((r) => r.id === params[0]);
       if (row) { row.status = params[1]; row.settled_at = params[2]; }
       return { rows: [] };

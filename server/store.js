@@ -276,3 +276,22 @@ export async function updatePendingQueueStatus(db, id, status, settledAt = null)
     [id, status, settledAt]
   );
 }
+
+/** Atomically claim a queue row for settlement: Pending -> Completed. Returns true only for the first caller. */
+export async function claimPendingQueueRow(db, id, settledAt = null) {
+  if (!id) return false;
+  const res = await db.query(
+    "update pending_action_queue set status = 'Completed', settled_at = $2 where id = $1 and status = 'Pending' returning id",
+    [id, settledAt]
+  );
+  return Boolean(res.rows && res.rows[0]);
+}
+
+/** Release a claimed queue row back to Pending when the settle credit fails. */
+export async function releasePendingQueueRow(db, id) {
+  if (!id) return;
+  await db.query(
+    "update pending_action_queue set status = 'Pending', settled_at = null where id = $1 and status = 'Completed'",
+    [id]
+  );
+}

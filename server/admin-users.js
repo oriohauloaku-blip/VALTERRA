@@ -21,7 +21,9 @@ import {
   updateUser,
   upsertInvestment,
   insertTransaction,
-  updatePendingQueueStatus
+  updatePendingQueueStatus,
+ claimPendingQueueRow,
+ releasePendingQueueRow
 } from './store.js';
 
 function randomReferralCode() {
@@ -160,6 +162,25 @@ async function approveDepositAction(db, body) {
     return { status: 403, body: { success: false, error: 'Transaction rejected: User account is suspended by compliance.' } };
   }
 
+  // Atomic claim: only the first settle for a depositId may credit. A repeat
+  // call (double-click, retry, second admin tab) finds the row already
+  // Completed and is refused instead of double-crediting the investor.
+  let claimed = false;
+  if (depositId) {
+    let claimRes = { rows: [] };
+    try { claimRes = await db.query(
+      "select id, status from pending_action_queue where id = $1",
+      [depositId]
+    ); } catch (e) { claimRes = { rows: [] }; }
+    const queueRow = claimRes.rows && claimRes.rows[0];
+    if (queueRow) {
+      claimed = await claimPendingQueueRow(db, depositId, new Date().toISOString()).catch(() => false);
+      if (!claimed) {
+        return { status: 409, body: { success: false, code: 'already_settled', error: 'This deposit has already been settled.' } };
+      }
+    }
+  }
+
   const isBalanceFunding = String(fundingMethod || '').toLowerCase() === 'balance';
   const isPlanDep = isPlan === true || Boolean(planName) || Boolean(contractId);
   const rate = Number(dailyRate) || 0.10;
@@ -249,6 +270,7 @@ async function approveDepositAction(db, body) {
       }
     });
   } catch (e) {
+    if (claimed && depositId) await releasePendingQueueRow(db, depositId).catch(() => {});
     return { status: 503, body: { success: false, error: 'Could not record the contract; the deposit is still pending. Retry.' } };
   }
 
@@ -264,6 +286,7 @@ async function approveDepositAction(db, body) {
         });
       } catch (e) {}
     }
+    if (claimed && depositId) await releasePendingQueueRow(db, depositId).catch(() => {});
     return { status: 500, body: { success: false, error: 'Could not credit the investor balance' } };
   }
 
@@ -295,10 +318,6 @@ async function approveDepositAction(db, body) {
     plan_name: contract ? contract.planName : null,
     notes: 'Approved via Admin Protocol'
   }).catch(() => {});
-
-  if (depositId) {
-    await updatePendingQueueStatus(db, depositId, 'Completed', new Date().toISOString()).catch(() => {});
-  }
 
   return {
     status: 200,
