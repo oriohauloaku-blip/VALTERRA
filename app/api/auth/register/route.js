@@ -37,7 +37,7 @@ export async function POST(request) {
   const existing = await getUserByEmail(db, email);
   if (existing) {
     return NextResponse.json(
-      { success: false, error: 'An account with this email address already exists. Please log in.' },
+      { success: false, code: 'email_exists', email, error: 'This email already exists. Please sign in.' },
       { status: 409 }
     );
   }
@@ -54,7 +54,7 @@ export async function POST(request) {
   if (!neon.ok && !neon.unavailable) {
     const duplicate = neon.code === 'USER_ALREADY_EXISTS' || neon.status === 422 || neon.status === 409;
     return NextResponse.json(
-      { success: false, error: duplicate ? 'An account with this email address already exists. Please log in.' : (neon.message || 'Could not create the account') },
+      { success: false, ...(duplicate ? { code: 'email_exists', email } : {}), error: duplicate ? 'This email already exists. Please sign in.' : (neon.message || 'Could not create the account') },
       { status: duplicate ? 409 : 400 }
     );
   }
@@ -78,6 +78,13 @@ export async function POST(request) {
       status: neon.ok && neon.user?.emailVerified === true ? 'active' : 'pending'
     });
   } catch (err) {
+    // Unique-violation race: another registration created the row first.
+    if (err && (err.code === '23505' || /duplicate|unique/i.test(String(err.message || '')))) {
+      return NextResponse.json(
+        { success: false, code: 'email_exists', email, error: 'This email already exists. Please sign in.' },
+        { status: 409 }
+      );
+    }
     return NextResponse.json({ success: false, error: err.message || 'Could not create the account' }, { status: 500 });
   }
 

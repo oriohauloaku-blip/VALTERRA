@@ -104,7 +104,13 @@
       });
       const data = await readJson(res);
       if (!res.ok || !data.success) {
-        return { success: false, error: data.error || 'Registration failed' };
+        return {
+          success: false,
+          error: data.error || 'Registration failed',
+          code: data.code || '',
+          status: res.status,
+          email: data.email || email
+        };
       }
       return { success: true, user: data.user, session: null, verification_required: true };
     } catch (err) {

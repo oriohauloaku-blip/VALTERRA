@@ -686,6 +686,66 @@ const portEl = document.getElementById('dashPortfolioVal');
     return { blocked: false };
   };
 
+
+  // Duplicate-email notice for the signup form: one structured signal drives
+  // the inline #kycEmailError box (with a Sign in action), the email field
+  // highlight, and an unmissable toast. Used by the pre-submit check while
+  // typing and by the registration submit handler on a server `email_exists`.
+  window.showEmailExistsNotice = function(email) {
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    const message = 'This email already exists. Please sign in.';
+    const input = document.getElementById('kycEmail');
+    const errBox = document.getElementById('kycEmailError');
+    if (input) {
+      input.style.borderColor = '#DC2626';
+      input.style.backgroundColor = '#FEF2F2';
+      if (cleanEmail && !input.value) input.value = cleanEmail;
+      input.setAttribute('aria-invalid', 'true');
+      try { input.focus(); } catch (e) {}
+    }
+    if (errBox) {
+      const span = errBox.querySelector('span');
+      if (span) {
+        span.innerText = message;
+      } else {
+        errBox.textContent = message;
+      }
+      errBox.style.display = 'block';
+      if (!errBox.querySelector('[data-email-exists-signin]')) {
+        const link = document.createElement('a');
+        link.setAttribute('data-email-exists-signin', 'true');
+        link.href = '#signin';
+        link.textContent = ' Sign in instead';
+        link.style.cssText = 'font-weight:700; text-decoration:underline; cursor:pointer;';
+        link.addEventListener('click', function(ev) {
+          ev.preventDefault();
+          try {
+            sessionStorage.setItem('valterra_pending_email', cleanEmail);
+            sessionStorage.removeItem('valterra_pending_verification');
+            sessionStorage.removeItem('valterra_session_active');
+          } catch (e) {}
+          if (window.navigateTo) window.navigateTo('signin');
+          setTimeout(function() {
+            const loginEmail = document.getElementById('loginInstEmail');
+            if (loginEmail && cleanEmail) loginEmail.value = cleanEmail;
+            const loginPass = document.getElementById('loginInstPassword');
+            if (loginPass) loginPass.focus();
+          }, 120);
+        });
+        errBox.appendChild(link);
+      }
+    }
+    if (window.showToast) window.showToast(message, 'error');
+    return false;
+  };
+
+  window.isEmailExistsError = function(res) {
+    if (!res) return false;
+    if (res.code === 'email_exists' || res.code === 'USER_ALREADY_EXISTS') return true;
+    const msg = String(res.error || '').toLowerCase();
+    return msg.includes('already exists') || msg.includes('already registered') || msg.includes('already been registered');
+  };
+
   // Real-time email legitimacy checker
   window.checkSignupEmailLegitimacy = async function(email) {
     const input = document.getElementById('kycEmail');
@@ -699,6 +759,23 @@ const portEl = document.getElementById('dashPortfolioVal');
       if (errBox) errBox.style.display = 'none';
       return false;
     }
+
+    // Syntactically plausible address: ask the server whether it is taken so
+    // the notice appears on blur, before the user fills the rest of the form.
+    // Failure to reach the endpoint never blocks signup (server re-checks).
+    try {
+      const existsRes = await fetch('/api/auth/check-email', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: clean.toLowerCase() })
+      });
+      if (existsRes.ok) {
+        const existsData = await existsRes.json().catch(() => ({}));
+        if (existsData.exists) {
+          return window.showEmailExistsNotice(clean);
+        }
+      }
+    } catch (e) {}
 
     if (window.valterraEmailSecurity) {
       const check = await window.valterraEmailSecurity.verifyEmail(clean);
@@ -716,6 +793,7 @@ const portEl = document.getElementById('dashPortfolioVal');
         if (input) {
           input.style.borderColor = '#10B981';
           input.style.backgroundColor = '#F0FDF4';
+          input.removeAttribute('aria-invalid');
         }
         if (errBox) errBox.style.display = 'none';
         return true;
@@ -922,9 +1000,12 @@ const portEl = document.getElementById('dashPortfolioVal');
         });
         if (!sbRes.success && !sbRes.mock) {
           console.warn('Registration notice:', sbRes.error);
-          if (sbRes.error && (sbRes.error.toLowerCase().includes('already') || sbRes.error.toLowerCase().includes('exists'))) {
-            window.showToast('An account with this email address already exists. Please log in.', 'error');
-            return false;
+          if (window.isEmailExistsError && window.isEmailExistsError(sbRes)) {
+            try {
+              sessionStorage.setItem('valterra_pending_email', email.trim().toLowerCase());
+              sessionStorage.removeItem('valterra_pending_verification');
+            } catch (e) {}
+            return window.showEmailExistsNotice(email);
           }
           window.showToast(sbRes.error || 'Registration error: Please try again.', 'error');
           return false;
