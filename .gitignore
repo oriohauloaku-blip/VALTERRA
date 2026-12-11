@@ -40,3 +40,6 @@ skills-lock.json
 
 .neon
 neon-login.log
+
+.vercel
+.env*
