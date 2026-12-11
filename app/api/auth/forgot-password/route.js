@@ -18,7 +18,7 @@ export async function POST(request) {
       const user = await getUserByEmail(db, email);
       if (user) {
         const { token } = await createToken(db, 'password_resets', user.id, HOUR_MS);
-        await sendPasswordResetEmail({ to: user.email, name: user.full_name, token });
+        await sendPasswordResetEmail({ to: user.email, name: user.full_name, token, requestOrigin: request.headers.get('origin') || new URL(request.url).origin });
       }
     } catch (err) {
       console.error('[forgot-password]', err.message);

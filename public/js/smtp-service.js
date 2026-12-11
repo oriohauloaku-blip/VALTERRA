@@ -65,8 +65,8 @@ class ValterraSMTPService {
     const timerSpan = document.getElementById('smtpTimerSpan');
 
     if (resendBtn) {
-      resendBtn.disabled = true;
-      resendBtn.style.opacity = '0.5';
+      resendBtn.disabled = false;
+      resendBtn.style.opacity = '1';
     }
 
     this.resendTimer = setInterval(() => {

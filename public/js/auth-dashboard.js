@@ -1408,16 +1408,33 @@ const portEl = document.getElementById('dashPortfolioVal');
     await window.confirmUserEmailFromLink(targetEmail);
   };
 
-  // Resend confirmation email
-  window.resendConfirmationEmail = function() {
-    let pending = null;
+  // Per-tab guard so a double-click cannot fire two resends.
+  let resendInFlight = false;
+
+  // Read the pending-verification email from every place the app stores it.
+  function pendingVerificationEmail() {
     try {
       const raw = sessionStorage.getItem('valterra_pending_verification');
-      if (raw) pending = JSON.parse(raw);
+      if (raw) { const pending = JSON.parse(raw); if (pending && pending.email) return pending.email; }
     } catch (e) {}
+    try {
+      const stored = sessionStorage.getItem('valterra_pending_email');
+      if (stored) return stored;
+    } catch (e) {}
+    // Fall back to the ?email= param (set on verify-email landings) so a
+    // reload or new tab can still resend without any persistent storage.
+    try {
+      const params = new URLSearchParams(window.location.search || '');
+      const fromUrl = params.get('email');
+      if (fromUrl) return fromUrl;
+    } catch (e) {}
+    return (investorState.user && investorState.user.email) || '';
+  }
 
-    const name = pending?.name || investorState.user?.name || 'Valued Investor';
-    const email = pending?.email || investorState.user?.email || sessionStorage.getItem('valterra_pending_email');
+  // Resend confirmation email
+  window.resendConfirmationEmail = async function() {
+    if (resendInFlight) return;
+    const email = String(pendingVerificationEmail() || '').trim().toLowerCase();
 
     if (!email) {
       window.showToast('No registered email found. Please sign up or log in.', 'error');
@@ -1425,25 +1442,38 @@ const portEl = document.getElementById('dashPortfolioVal');
       return;
     }
 
-    if (window.sbResendConfirmation) {
-      window.showToast('Sending a new confirmation email...', 'info');
-      window.sbResendConfirmation(email).then((res) => {
-        if (res && res.success) {
-          window.showToast(`📧 New confirmation link sent to ${email}. Please check your inbox and spam folder.`, 'success');
-        } else {
-          window.showToast(
-            `Could not send the confirmation email: ${(res && res.error) || 'unknown error'}. Please try again in a minute.`,
-            'error'
-          );
-        }
-      });
+    const resendFn = window.sbResendConfirmation || window.authResendVerification;
+    if (!resendFn) {
+      window.showToast('Email resend is unavailable right now. Please try again in a minute.', 'error');
       return;
     }
 
-    if (window.valterraSMTP && window.valterraSMTP.sendActivationEmail) {
-      window.valterraSMTP.sendActivationEmail(name, email);
+    resendInFlight = true;
+    const btn = document.getElementById('smtpResendBtn');
+    if (btn) { btn.disabled = true; btn.style.opacity = '0.6'; }
+    window.showToast('Sending a new confirmation email...', 'info');
+    try {
+      const res = await resendFn(email);
+      if (res && res.success) {
+        window.showToast(`New confirmation link sent to ${email}. Please check your inbox and spam folder.`, 'success');
+        if (window.valterraSMTP && window.valterraSMTP.startResendTimer) {
+          window.valterraSMTP.startResendTimer();
+        }
+      } else {
+        window.showToast(
+          `Could not send the confirmation email: ${(res && res.error) || 'unknown error'}. Please try again in a minute.`,
+          'error'
+        );
+      }
+    } catch (err) {
+      window.showToast(
+        `Could not send the confirmation email: ${(err && err.message) || 'network error'}. Please try again in a minute.`,
+        'error'
+      );
+    } finally {
+      resendInFlight = false;
+      if (btn) { btn.disabled = false; btn.style.opacity = '1'; }
     }
-    window.showToast(`📧 New confirmation link dispatched to ${email}. Please check your inbox.`, 'success');
   };
 
   // Backwards compatibility aliases
