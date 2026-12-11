@@ -118,77 +118,40 @@
     }
   };
 
-  // Sign in via Neon Auth (cookies set by the catch-all proxy), then load
-  // the app profile through the bridge. Falls back to legacy login.
-  // Neon Auth intermittently returns 502 NETWORK_DNS (flaky DNS) — retry
-  // transient 5xx/network failures before giving up.
-  async function neonSignInWithRetry(email, password) {
-    let lastErr = null;
-    for (let attempt = 0; attempt < 4; attempt++) {
-      try {
-        const res = await request('/api/auth/sign-in/email', { method: 'POST', body: { email, password } });
-        const data = await readJson(res);
-        if (res.ok && data && data.user) return { ok: true, res, data };
-        const code = data && data.code;
-        const transient = res.status >= 500 || code === 'NETWORK_DNS';
-        if (!transient) return { ok: false, res, data };
-        lastErr = { res, data };
-      } catch (err) {
-        lastErr = { error: err };
-      }
-      if (attempt < 3) await new Promise((r) => setTimeout(r, 800 * (attempt + 1)));
-    }
-    return { ok: false, res: lastErr && lastErr.res, data: lastErr && lastErr.data, error: lastErr && lastErr.error };
-  }
+  // Sign in via the app's own legacy login route. The Neon Auth catch-all
+// proxy (/api/auth/[...path]) is not configured on the deployed host
+// (NEON_AUTH_BASE_URL / NEON_AUTH_COOKIE_SECRET unset), so trying its
+// sign-in endpoint first only added a 503 + retry delay to every login.
+window.authSignIn = async function (email, password) {
+try {
+const legacyRes = await request('/api/auth/login', { method: 'POST', body: { email, password } });
+const legacy = await readJson(legacyRes);
+if (!legacyRes.ok || !legacy.success) {
+return { success: false, error: legacy.error || 'Invalid email or password', code: legacy.code, user: legacy.user };
+}
+setToken(legacy.token);
+setStoredUser(legacy.user);
+cookieSession = false;
+return {
+success: true,
+user: shapeUser(legacy.user),
+session: { access_token: legacy.token, user: shapeUser(legacy.user), expires_at: legacy.expires_at },
+profile: legacy.profile
+};
+} catch (err) {
+return { success: false, error: err.message || 'Sign in failed' };
+}
+};
 
-  window.authSignIn = async function (email, password) {
-    try {
-      const neon = await neonSignInWithRetry(email, password);
-      const res = neon.res;
-      const data = neon.data;
-      if (res.ok && data && data.user) {
-        const me = await window.authGetCurrentUser().catch(() => null);
-        if (me && me.profile) {
-          cookieSession = true;
-          return { success: true, user: me.user, session: me.session, profile: me.profile };
-        }
-        // Neon session exists but no app profile yet: treat as signed in
-        // with the Neon identity (bridge creates the row on next call).
-        cookieSession = true;
-        setStoredUser({ id: data.user.id, email: data.user.email, full_name: data.user.name });
-        return { success: true, user: shapeUser({ id: data.user.id, email: data.user.email }), session: { access_token: COOKIE_SENTINEL, user: shapeUser(data.user) }, profile: null };
-      }
-      // Legacy fallback (accounts not yet migrated to Neon Auth).
-      const legacyRes = await request('/api/auth/login', { method: 'POST', body: { email, password } });
-      const legacy = await readJson(legacyRes);
-      if (!legacyRes.ok || !legacy.success) {
-        const msg = (data && (data.message || data.error)) || legacy.error || 'Invalid email or password';
-        return { success: false, error: msg, code: legacy.code, user: legacy.user };
-      }
-      setToken(legacy.token);
-      setStoredUser(legacy.user);
-      cookieSession = false;
-      return {
-        success: true,
-        user: shapeUser(legacy.user),
-        session: { access_token: legacy.token, user: shapeUser(legacy.user), expires_at: legacy.expires_at },
-        profile: legacy.profile
-      };
-    } catch (err) {
-      return { success: false, error: err.message || 'Sign in failed' };
-    }
-  };
+window.authSignOut = async function () {
+clearLocalSession();
+try {
+await request('/api/auth/logout', { method: 'POST' });
+} catch (e) {}
+return { success: true };
+};
 
-  window.authSignOut = async function () {
-    clearLocalSession();
-    try { await request('/api/auth/sign-out', { method: 'POST' }); } catch (e) {}
-    try {
-      await request('/api/auth/logout', { method: 'POST' });
-    } catch (e) {}
-    return { success: true };
-  };
-
-  window.authResendVerification = async function (email) {
+window.authResendVerification = async function (email) {
     if (!email) return { success: false, error: 'No email address to send to.' };
     try {
       const res = await request('/api/auth/resend-verification', { method: 'POST', body: { email } });
