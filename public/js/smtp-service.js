@@ -21,22 +21,41 @@ class ValterraSMTPService {
     return code;
   }
 
-  // Send Activation Code via SMTP
-  sendActivationEmail(name, email) {
+  // Send the activation email. The browser cannot speak SMTP: the real
+  // confirmation link is sent server-side by /api/auth/register (and by
+  // /api/auth/resend-verification). This previously only generated an OTP
+  // and logged a message that was never delivered, so this now triggers
+  // the server resend; failures are surfaced instead of faked as success.
+  async sendActivationEmail(name, email) {
     this.targetName = name || 'Accredited Investor';
     this.targetEmail = email || 'investor@valterracapitals.com';
     const code = this.generateCode();
 
-    console.log(`[SMTP Dispatcher] Sending email confirmation link to ${this.targetEmail}`);
+    try {
+      const res = await fetch('/api/auth/resend-verification', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ email: this.targetEmail })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success) {
+        console.error('[SMTP Dispatcher] server email dispatch failed:', data.error || res.status);
+        if (window.showToast) {
+          window.showToast('We could not send the confirmation email. Please use Resend on the verification screen in a minute.', 'warning');
+        }
+        return null;
+      }
+      console.log(`[SMTP Dispatcher] confirmation email dispatched to ${this.targetEmail}`);
+    } catch (e) {
+      console.error('[SMTP Dispatcher] server email dispatch failed:', e && e.message);
+      if (window.showToast) {
+        window.showToast('We could not send the confirmation email. Please use Resend on the verification screen in a minute.', 'warning');
+      }
+      return null;
+    }
 
-    // Generate Luxury Email Template
-    const emailHtml = this.getLuxuryEmailHtml(this.targetName, this.targetEmail, code);
-
-    // Toast/popup notifications hidden for new users - the dedicated #view-verify-email view guides them cleanly.
-
-    // Start 60s Resend Countdown
     this.startResendTimer();
-
     return code;
   }
 
