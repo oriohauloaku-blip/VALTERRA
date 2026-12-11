@@ -335,10 +335,36 @@ async function rejectDepositAction(db, body) {
   const { depositId, userId, userEmail, amount, fundingMethod, contractId, planName } = body || {};
   const amt = Number(amount) || 0;
 
+  // Atomic claim: only the first call for this queue id may move money. A
+  // repeat (double-click, retry, second admin tab) is refused with 409
+  // instead of deducting/refunding a second time.
+  let claimed = false;
+  if (depositId) {
+    let claimRes = { rows: [] };
+    try { claimRes = await db.query(
+      "select id, status from pending_action_queue where id = $1",
+      [depositId]
+    ); } catch (e) { claimRes = { rows: [] }; }
+    const queueRow = claimRes.rows && claimRes.rows[0];
+    if (queueRow) {
+      claimed = await claimPendingQueueRow(db, depositId, new Date().toISOString()).catch(() => false);
+      if (!claimed) {
+        return { status: 409, body: { success: false, code: 'already_settled', error: 'This deposit has already been settled.' } };
+      }
+    }
+  }
+
   if (userId && amt && String(fundingMethod || '').toLowerCase() === 'balance') {
     const curr = await getUserById(db, userId);
     if (curr) {
-      await updateUser(db, userId, { liquid_usd: (Number(curr.liquid_usd) || 0) + amt }).catch(() => {});
+      let refunded = null;
+      try {
+        refunded = await updateUser(db, userId, { liquid_usd: (Number(curr.liquid_usd) || 0) + amt });
+      } catch (e) { refunded = null; }
+      if (!refunded) {
+        if (claimed && depositId) await releasePendingQueueRow(db, depositId).catch(() => {});
+        return { status: 500, body: { success: false, error: 'Could not refund the escrowed balance' } };
+      }
     }
   }
 
@@ -371,17 +397,49 @@ async function rejectDepositAction(db, body) {
 
 async function approveWithdrawalAction(db, body) {
   const { withdrawalId, userId, amount, coin, destination } = body || {};
+  let curr = null;
   if (userId && amount) {
-    const curr = await getUserById(db, userId);
-    if (curr) {
-      if (curr.status === 'suspended') {
-        return { status: 403, body: { success: false, error: 'Transaction rejected: User account is suspended by compliance.' } };
+    curr = await getUserById(db, userId);
+    if (curr && curr.status === 'suspended') {
+      return { status: 403, body: { success: false, error: 'Transaction rejected: User account is suspended by compliance.' } };
+    }
+  }
+
+  // Atomic claim: only the first call for this queue id may move money. A
+  // repeat (double-click, retry, second admin tab) is refused with 409
+  // instead of deducting/refunding a second time.
+  let claimed = false;
+  if (withdrawalId) {
+    let claimRes = { rows: [] };
+    try { claimRes = await db.query(
+      "select id, status from pending_action_queue where id = $1",
+      [withdrawalId]
+    ); } catch (e) { claimRes = { rows: [] }; }
+    const queueRow = claimRes.rows && claimRes.rows[0];
+    if (queueRow) {
+      claimed = await claimPendingQueueRow(db, withdrawalId, new Date().toISOString()).catch(() => false);
+      if (!claimed) {
+        return { status: 409, body: { success: false, code: 'already_settled', error: 'This withdrawal has already been settled.' } };
       }
-      await updateUser(db, userId, {
+    }
+  }
+
+  if (userId && amount) {
+    if (!curr) {
+      if (claimed && withdrawalId) await releasePendingQueueRow(db, withdrawalId).catch(() => {});
+      return { status: 404, body: { success: false, error: 'Investor profile not found' } };
+    }
+    let debited = null;
+    try {
+      debited = await updateUser(db, userId, {
         balance: Math.max(0, (Number(curr.balance) || 0) - Number(amount)),
         liquid_usd: Math.max(0, (Number(curr.liquid_usd) || 0) - Number(amount)),
         total_withdrawn: (Number(curr.total_withdrawn) || 0) + Number(amount)
       });
+    } catch (e) { debited = null; }
+    if (!debited) {
+      if (claimed && withdrawalId) await releasePendingQueueRow(db, withdrawalId).catch(() => {});
+      return { status: 500, body: { success: false, error: 'Could not debit the investor balance' } };
     }
   }
 
@@ -398,7 +456,7 @@ async function approveWithdrawalAction(db, body) {
     }).catch(() => {});
   }
 
-  if (withdrawalId) {
+  if (withdrawalId && !claimed) {
     await updatePendingQueueStatus(db, withdrawalId, 'Completed', new Date().toISOString()).catch(() => {});
   }
 

@@ -223,3 +223,32 @@ assert.equal(res.status, 503);
 assert.equal(world.tables.pending_action_queue.find((r) => r.id === 'DEP-RETRY').status, 'Pending', 'claim released for retry');
 assert.equal(user(world).balance, 1000, 'no money moved');
 });
+
+test('a duplicate withdrawal approval is refused and does not debit twice', async () => {
+const world = makeWorld();
+world.tables.pending_action_queue.push({ id: 'WD-DUP', status: 'Pending', user_id: USER_ID });
+const body = { action: 'approve_withdrawal', withdrawalId: 'WD-DUP', userId: USER_ID, amount: 300, coin: 'USDT', destination: 'TAddr1' };
+const first = await settle(world, body);
+assert.equal(first.status, 200);
+assert.equal(user(world).balance, 700);
+assert.equal(user(world).liquid_usd, 0, 'liquid 200-300 floors at 0');
+assert.equal(Number(user(world).total_withdrawn||0), 300);
+const second = await settle(world, body);
+assert.equal(second.status, 409);
+assert.equal(second.body.code, 'already_settled');
+assert.equal(user(world).balance, 700, 'no second debit');
+assert.equal(Number(user(world).total_withdrawn||0), 300);
+assert.equal(world.tables.transactions.filter(x=>x.type==='withdrawal').length, 1);
+});
+
+test('a duplicate deposit rejection does not refund escrow twice', async () => {
+const world = makeWorld();
+world.tables.pending_action_queue.push({ id: 'DEP-RJDUP', status: 'Pending', user_id: USER_ID });
+const body = { action: 'reject_deposit', depositId: 'DEP-RJDUP', userId: USER_ID, userEmail: 'alice@example.com', amount: 500, fundingMethod: 'balance', contractId: '', planName: '' };
+const first = await settle(world, body);
+assert.equal(first.status, 200);
+assert.equal(user(world).liquid_usd, 700);
+const second = await settle(world, body);
+assert.equal(second.status, 409);
+assert.equal(user(world).liquid_usd, 700, 'no second refund');
+});
