@@ -11,6 +11,7 @@
     "check:env": "node scripts/check-env.mjs",
     "check:email": "node --env-file=.env scripts/check-email.mjs",
     "resend:verification": "node --env-file=.env scripts/resend-verification.mjs",
+    "purge:orphan-queue": "node --env-file=.env scripts/purge-orphan-queue.mjs",
     "db:migrate": "node --env-file=.env scripts/migrate.mjs",
     "db:seed-admin": "node --env-file=.env scripts/seed-admin.mjs"
   },
