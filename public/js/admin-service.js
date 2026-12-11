@@ -389,9 +389,15 @@
     }
 
     if (view.verified !== null && view.verified !== undefined) {
-      const effectiveVerified = (opts && opts.preserveVerified && user.is_verified === true && view.verified !== true)
+      // A verified users-table profile wins over a stale blob `false` left by
+      // init_pending; only an explicit server-side unverification (profile not
+      // verified) may clear it. preserveVerified keeps the legacy provider path.
+      const dbVerified = user.is_verified === true || user.verification_status === 'verified';
+      const effectiveVerified = (dbVerified && view.verified !== true)
         ? true
-        : Boolean(view.verified);
+        : ((opts && opts.preserveVerified && user.is_verified === true && view.verified !== true)
+          ? true
+          : Boolean(view.verified));
       if (user.id) userVerificationsCache[user.id] = effectiveVerified;
       if (user.email) userVerificationsCache[user.email.toLowerCase()] = effectiveVerified;
       user.is_verified = effectiveVerified;

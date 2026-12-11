@@ -485,7 +485,14 @@ export async function handlePlatformState({ method, authorization, body, env, db
     if (m === 'GET') {
       const state = await readPlatformState(cfg.db);
       await hydrateContractsFromTable(cfg.db, state, caller);
-      return { status: 200, body: Object.assign({ success: true }, viewFor(state, caller)) };
+      // Authoritative verification flag from users: heals blob entries left
+      // `false` by init_pending after a token confirm (see verify-email route).
+      let authoritativeVerified;
+      try {
+        const row = caller.isAdmin ? null : await getUserById(cfg.db, caller.id).catch(() => null);
+        if (row) authoritativeVerified = row.is_verified === true;
+      } catch (e) {}
+      return { status: 200, body: Object.assign({ success: true }, viewFor(state, caller, authoritativeVerified)) };
     }
 
     const data = body && typeof body === 'object' ? body : {};
@@ -497,9 +504,14 @@ export async function handlePlatformState({ method, authorization, body, env, db
       (s) => ops.map((op) => applyOperation(s, op, caller))
     );
     await syncQueueTableFromOps(cfg.db, ops, result);
+    let authoritativeVerified;
+    try {
+      const row = caller.isAdmin ? null : await getUserById(cfg.db, caller.id).catch(() => null);
+      if (row) authoritativeVerified = row.is_verified === true;
+    } catch (e) {}
     return {
       status: 200,
-      body: Object.assign({ success: true, results: result }, viewFor(state, caller))
+      body: Object.assign({ success: true, results: result }, viewFor(state, caller, authoritativeVerified))
     };
   } catch (err) {
     const status = err instanceof HttpError ? err.status : 500;

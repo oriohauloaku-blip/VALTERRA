@@ -57,15 +57,20 @@
         profile.verification_status === 'verified'
       )
     );
+    // A verified users-table profile is authoritative: a stale platform-blob
+    // `false` (written by init_pending before token confirmation synced it)
+    // must never veto it and bounce the investor back to the verify screen.
+    // The blob `false` still gates accounts whose profile is not verified.
     const isVerified = Boolean(
       (platformVerified === true) ||
       (metaLinkVerified === true) ||
       (providerVerified && !manualPending) ||
-      (profileVerified && !profilePending && platformVerified !== false && !manualPending)
+      (profileVerified && !manualPending && platformVerified !== false) ||
+      (profileVerified && !manualPending && profile.is_verified === true)
     );
     const needsServerSync = Boolean(
       isVerified &&
-      providerVerified &&
+      (providerVerified || profileVerified) &&
       (profilePending || !profileVerified || platformVerified !== true || metaLinkVerified !== true)
     );
     return {
@@ -1779,6 +1784,12 @@ const portEl = document.getElementById('dashPortfolioVal');
     }
 
     if (isVerifiedUser) {
+      // Verified: drop any stale pending-verification markers so the verify
+      // screen / pending badges cannot resurrect on the next refresh.
+      try {
+        sessionStorage.removeItem('valterra_pending_verification');
+        sessionStorage.removeItem('valterra_pending_email');
+      } catch (e) {}
       if (matchedUser) {
         matchedUser.is_verified = true;
         matchedUser.verification_status = 'verified';
@@ -1810,7 +1821,9 @@ const portEl = document.getElementById('dashPortfolioVal');
     }
 
     // Unverified accounts must complete email verification before dashboard access.
-    if (!isVerifiedUser && sbRes && sbRes.profile && sbRes.profile.is_verified !== true) {
+    // Keyed on the users-table profile (authoritative), not the combined
+    // resolver alone: a DB-verified profile must never be bounced here.
+    if (!isVerifiedUser && sbRes && sbRes.profile && sbRes.profile.is_verified !== true && sbRes.profile.verification_status !== 'verified') {
       if (matchedUser) {
         matchedUser.is_verified = false;
         matchedUser.verification_status = 'pending';

@@ -324,12 +324,20 @@ export function applyOperation(state, op, caller) {
  * `null` means "the server has no copy yet", which tells the client to keep its
  * local data and upload it, instead of wiping it.
  */
-export function viewFor(state, caller) {
+export function viewFor(state, caller, authoritativeVerified) {
   if (caller.isAdmin) return { role: 'admin', state };
 
   const own = (r) => ownsRecord(caller, r);
   const investments = readKeyed(state.userInvestments, caller.id, caller.email);
-  const verified = readKeyed(state.userVerifications, caller.id, caller.email);
+  const blobVerified = readKeyed(state.userVerifications, caller.id, caller.email);
+  // The users table is authoritative: a verified row always wins over a stale
+  // `false` left in this blob by init_pending (token-confirm historically only
+  // updated users). The blob can still report an admin-set verification for a
+  // row the table has not caught up with, and it is also how a manual admin
+  // unverification is surfaced when the table row has no verified flag at all.
+  const verified = authoritativeVerified === true
+    ? true
+    : (authoritativeVerified === false && blobVerified !== true ? false : blobVerified);
   const txs = readKeyed(state.userTransactions, caller.id, caller.email);
 
   return {

@@ -73,6 +73,24 @@ test('init_pending leaves the account pending, then confirm persists verified st
   assert.equal(world.platformState.userVerifications[userId], true);
 });
 
+test('viewFor: a verified users row wins over a stale blob false, blob-only verification still surfaces', async () => {
+  const { viewFor } = await import('../server/state.js');
+  const caller = { id: 'eeeeeeee-0000-0000-0000-000000000010', email: 'blob@valterra.test', isAdmin: false };
+  const stale = { userVerifications: { [caller.id]: false, [caller.email]: false } };
+
+  // DB verified + stale blob false -> true (the bounce bug)
+  assert.equal(viewFor(stale, caller, true).verified, true);
+  // DB unverified + blob false -> false
+  assert.equal(viewFor(stale, caller, false).verified, false);
+  // DB unverified + blob true (admin setVerification only) -> true, unchanged
+  const blobTrue = { userVerifications: { [caller.id]: true } };
+  assert.equal(viewFor(blobTrue, caller, false).verified, true);
+  // No authoritative flag (existing callers/tests) -> blob verdict unchanged
+  assert.equal(viewFor(stale, caller).verified, false);
+  assert.equal(viewFor(blobTrue, caller).verified, true);
+  assert.equal(viewFor({}, caller).verified, null);
+});
+
 test('confirm promotes a legacy "pending review" account to active', async () => {
   const userId = 'eeeeeeee-0000-0000-0000-000000000006';
   const world = createFakeDb({
@@ -299,6 +317,32 @@ function buildEnv({ search = '', dbState }) {
 
 const loginForm = (email) => ({
   querySelector: (sel) => (sel.includes('email') ? { value: email } : { value: 'SecretPass1!' })
+});
+
+test('a DB-verified investor is not bounced when the platform blob still says unverified', async () => {
+  // Regression: token confirmation wrote users.is_verified=true but the blob
+  // kept init_pending's `false`; the login resolver let that false veto the
+  // profile and redirected verified users back to the verify screen.
+  const dbState = {
+    profile: {
+      id: 'ffffffff-0000-0000-0000-000000000009',
+      email: 'healed@valterra.test',
+      full_name: 'Healed User',
+      status: 'active',
+      is_verified: true,
+      verification_status: 'verified'
+    },
+    platformVerified: false
+  };
+
+  const tab = buildEnv({ dbState });
+  await tab.windowObj.handleInstitutionalLogin(loginForm('healed@valterra.test'));
+
+  assert.equal(tab.windowObj.investorState.user.is_verified, true);
+  assert.equal(tab.windowObj.investorState.user.verification_status, 'verified');
+  assert.equal(tab.windowObj.isInvestorLoggedIn(), true, 'verified login must establish a session');
+  assert.equal(tab.navCalls.includes('verify-email'), false, 'must not bounce to the verification page');
+  assert.match(tab.topVerEl.innerHTML, /Verified Member/);
 });
 
 test('an unverified investor signing in still shows Verification Pending', async () => {
