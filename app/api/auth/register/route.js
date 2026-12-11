@@ -1,13 +1,14 @@
 import { NextResponse } from 'next/server';
 import { db } from '../../../../lib/db.js';
 import { hashPassword } from '../../../../lib/auth.js';
-import { createUser, getUserByEmail } from '../../../../server/store.js';
-import { publicUser, randomReferralCode, createToken } from '../../../../lib/user.js';
+import { createUser, getUserByEmail, deleteUser } from '../../../../server/store.js';
+import { publicUser, randomReferralCode, createToken, invalidateToken } from '../../../../lib/user.js';
 import { sendVerificationEmail } from '../../../../lib/email.js';
 import { validateEmailMx } from '../../../../server/verify-email.js';
 import { neonSignUp } from '../../../../lib/neon-auth.js';
 
 export const dynamic = 'force-dynamic';
+export const maxDuration = 60;
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -96,11 +97,25 @@ export async function POST(request) {
       const { token } = await createToken(db, 'email_verifications', user.id, DAY_MS);
       const mailResult = await sendVerificationEmail({ to: user.email, name: user.full_name, token, requestOrigin: request.headers.get('origin') || new URL(request.url).origin });
       if (!mailResult.sent) {
-        console.error(`[register] confirmation email NOT SENT (${mailResult.reason || 'failed'}) to ${user.email}`);
+        console.error(`[register] confirmation email NOT SENT (${mailResult.reason || 'failed'}: ${mailResult.error || 'no detail'}) to ${user.email}`);
+        await invalidateToken(db, 'email_verifications', token).catch(() => {});
+        // Roll back the just-created app account so the user is not stranded
+        // on a verification screen for an email that never arrived, and can
+        // simply register again once mail works.
+        await deleteUser(db, user.id).catch((e) => console.error('[register] rollback delete failed:', e.message));
+        return NextResponse.json(
+          { success: false, code: 'email_send_failed', error: 'We could not send the confirmation email, so your account was not created. Please try again in a minute.' },
+          { status: 502 }
+        );
       }
     }
   } catch (err) {
     console.error('[register] could not send verification email:', err.message);
+    await deleteUser(db, user.id).catch((e) => console.error('[register] rollback delete failed:', e.message));
+    return NextResponse.json(
+      { success: false, code: 'email_send_failed', error: 'We could not send the confirmation email, so your account was not created. Please try again in a minute.' },
+      { status: 502 }
+    );
   }
 
   return NextResponse.json(

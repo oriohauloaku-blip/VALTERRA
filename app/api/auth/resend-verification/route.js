@@ -1,10 +1,11 @@
 import { NextResponse } from 'next/server';
 import { db } from '../../../../lib/db.js';
 import { getUserByEmail } from '../../../../server/store.js';
-import { createToken } from '../../../../lib/user.js';
+import { createToken, invalidateToken } from '../../../../lib/user.js';
 import { sendVerificationEmail } from '../../../../lib/email.js';
 
 export const dynamic = 'force-dynamic';
+export const maxDuration = 60;
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const RESEND_WINDOW_MS = 60 * 1000;
@@ -47,7 +48,10 @@ export async function POST(request) {
     });
 
     if (!mail.sent) {
-      console.error(`[resend-verification] email NOT SENT (${mail.reason || 'failed'}) to ${user.email}`);
+      console.error(`[resend-verification] email NOT SENT (${mail.reason || 'failed'}: ${mail.error || 'no detail'}) to ${user.email}`);
+      // Burn the just-created token: its created_at otherwise locks the user
+      // out of resending for a minute after a send that never happened.
+      await invalidateToken(db, 'email_verifications', token).catch(() => {});
       return NextResponse.json(
         { success: false, error: 'We could not send the confirmation email right now. Please try again in a minute.' },
         { status: 502 }

@@ -133,13 +133,26 @@ warn(
 }
 
 // -------------------------------------------------------------------- smtp
-if (!String(env.SMTP_HOST || '').trim()) {
-  warn(
-    'SMTP is not configured — legacy verification/reset links are logged to the console (Neon Auth sends its own mail; custom SMTP is set in the Neon Console for production).',
-    'Set SMTP_HOST / SMTP_USER / SMTP_PASS / SMTP_FROM only for legacy app mail.'
+if (!String(env.SMTP_HOST || '').trim() || !String(env.SMTP_USER || '').trim() || !String(env.SMTP_PASS || '').trim()) {
+  fail(
+    'SMTP is not fully configured — verification/reset emails cannot be sent.',
+    'Set SMTP_HOST, SMTP_PORT (465 = implicit TLS), SMTP_SECURE, SMTP_USER, SMTP_PASS and SMTP_FROM in .env and in Vercel, then redeploy.'
   );
 } else {
-  console.log(` ✓ SMTP configured (${env.SMTP_HOST}:${env.SMTP_PORT || 587})`);
+  let verify;
+  try {
+    ({ verifyEmailTransport: verify } = await import('../lib/email.js'));
+  } catch (e) {
+    fail('Could not load lib/email.js for SMTP verification.', e.message);
+  }
+  const result = await verify(env);
+  if (!result.ok) {
+    fail(
+      `SMTP verification failed (${result.reason || 'failed'}${result.error ? `: ${result.error}` : ''}).`,
+      `Check ${env.SMTP_HOST}:${env.SMTP_PORT || 587} credentials in Hostinger / Vercel env. For Hostinger use port 465 with SMTP_SECURE=true, or 587 with SMTP_SECURE=false.`
+    );
+  }
+  console.log(` ✓ SMTP verified (${env.SMTP_HOST}:${env.SMTP_PORT || 587})`);
 }
 
 console.log('\n ✓ Environment looks good\n');
