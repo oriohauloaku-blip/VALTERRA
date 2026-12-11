@@ -52,15 +52,16 @@ export async function POST(request) {
     name: fullName || email.split('@')[0],
     origin: request.headers.get('origin') || process.env.APP_URL || undefined
   });
-  if (!neon.ok && !neon.unavailable) {
+  const neonOriginRejected = neon.code === 'INVALID_ORIGIN';
+  if (!neon.ok && !neon.unavailable && !neonOriginRejected) {
     const duplicate = neon.code === 'USER_ALREADY_EXISTS' || neon.status === 422 || neon.status === 409;
     return NextResponse.json(
       { success: false, ...(duplicate ? { code: 'email_exists', email } : {}), error: duplicate ? 'This email already exists. Please sign in.' : (neon.message || 'Could not create the account') },
       { status: duplicate ? 409 : 400 }
     );
   }
-  if (neon.unavailable) {
-    console.error('[register] Neon Auth sign-up unavailable — creating local-only account:', neon.message || neon.code || 'unreachable');
+  if (neon.unavailable || neonOriginRejected) {
+    console.error('[register] Neon Auth sign-up skipped — creating local-only account:', neon.message || neon.code || 'unreachable');
   }
 
   let user;
