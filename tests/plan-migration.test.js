@@ -125,13 +125,13 @@ test('a plan the platform does not offer is refused', async () => {
   assert.equal(row.selected_plan, 'Bronze Plan (10% Daily)', 'a refused migration changes nothing');
 });
 
-test('a suspended account cannot migrate', async () => {
+test('a suspended account can still migrate its plan', async () => {
   const fake = createFakeDb({ users: [seedUser({ status: 'suspended' })], platform_state: seedState([]) });
 
-  await assert.rejects(
-    () => migrateUserPlan({ db: fake.db, caller, planName: 'Silver Plan (15% Daily)' }),
-    (err) => err.status === 403
-  );
+  const result = await migrateUserPlan({ db: fake.db, caller, planName: 'Silver Plan (15% Daily)' });
+
+  assert.equal(result.changed, true);
+  assert.equal(result.plan.key, 'silver');
 });
 
 test('an unauthenticated caller cannot migrate', async () => {

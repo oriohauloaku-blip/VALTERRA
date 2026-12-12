@@ -29,10 +29,6 @@ export async function migrateUserPlan({ db, caller, planName }) {
 
   const user = await getUserById(db, caller.id);
   if (!user) throw new HttpError(401, 'Authentication required');
-  if (String(user.status || '').toLowerCase() === 'suspended') {
-    throw new HttpError(403, 'Account suspended: plan changes are restricted by Compliance.');
-  }
-
   const previousPlan = user.selected_plan || user.tier || null;
   if (isSamePlan(previousPlan, plan.name)) {
     return { changed: false, plan, previousPlan, investments: null };
