@@ -417,7 +417,7 @@ const portEl = document.getElementById('dashPortfolioVal');
         invStatusEl.innerHTML = '<i class="fas fa-circle-check" style="font-size:0.55rem; color:#0C855B;"></i> Active &amp; Compounding';
       }
       if (accrualWrapEl) {
-        accrualWrapEl.innerHTML = `• Live Yield: <strong style="color:#0C855B;" id="dashActiveAccruedProfit">+$${(Number(activeInv.accruedProfit) || dailyEarn).toFixed(2)}</strong>`;
+        accrualWrapEl.innerHTML = `• Today's Yield: <strong style="color:#0C855B;" id="dashActiveAccruedProfit">+$${(Number(activeInv.todayProfit) || 0).toFixed(2)}</strong> <span id="dashActiveAccrualReset" style="color:#5B7A6C; font-weight:600;"></span>`;
         accrualWrapEl.style.display = 'inline';
       }
       if (growthEl) growthEl.innerText = `+${((activeInv.dailyRate || 0.1) * 100).toFixed(0)}.00%`;
@@ -2732,18 +2732,39 @@ const portEl = document.getElementById('dashPortfolioVal');
       activeInv.dailyProfit = dailyProfit;
 
       const now = Date.now();
-      const elapsedSeconds = Math.max(1, (now - (activeInv.startTimestamp || now)) / 1000);
+      const DAY_MS = 86400000;
+      const startTs = Number(activeInv.startTimestamp) || now;
+      const elapsedMs = Math.max(0, now - startTs);
 
-      // Micro-accrual: base daily return + (dailyProfit / 86400) * elapsedSeconds
-      const baseTick = (dailyProfit / 86400) * elapsedSeconds;
-      const liveProfit = Number((dailyProfit + baseTick).toFixed(2));
-      activeInv.accruedProfit = liveProfit;
-      activeInv.totalEarned = liveProfit;
-      u.profitVal = Math.max(Number(u.profitVal) || 0, liveProfit);
+      // Daily distribution cycle: every 24h window starts at 0.00 and counts up
+      // to the plan's daily profit. Completed days are banked into the
+      // cumulative total, so the live readout resets to 0.00 each day while the
+      // portfolio keeps everything already earned.
+      const completedDays = Math.floor(elapsedMs / DAY_MS);
+      const msIntoDay = elapsedMs % DAY_MS;
+      const dayProgress = msIntoDay / DAY_MS;
+      const todayProfit = Number((dailyProfit * dayProgress).toFixed(2));
+      const cumulativeProfit = Number((dailyProfit * (completedDays + dayProgress)).toFixed(2));
+      const msUntilReset = DAY_MS - msIntoDay;
 
-      // 1. Live Accrual Readout in Active Plan bar
+      activeInv.todayProfit = todayProfit;
+      activeInv.dayProgress = dayProgress;
+      activeInv.accruedProfit = cumulativeProfit;
+      activeInv.totalEarned = cumulativeProfit;
+      u.profitVal = Math.max(Number(u.profitVal) || 0, cumulativeProfit);
+
+      // 1. Live Accrual Readout in Active Plan bar — today's distribution,
+      // which starts at 0.00 after each daily reset and climbs to dailyProfit.
       const accrualEl = document.getElementById('dashActiveAccruedProfit');
-      if (accrualEl) accrualEl.innerText = `+$${liveProfit.toFixed(2)}`;
+      if (accrualEl) accrualEl.innerText = `+$${todayProfit.toFixed(2)}`;
+      const resetEl = document.getElementById('dashActiveAccrualReset');
+      if (resetEl) {
+        const totalSec = Math.max(0, Math.floor(msUntilReset / 1000));
+        const hh = String(Math.floor(totalSec / 3600)).padStart(2, '0');
+        const mm = String(Math.floor((totalSec % 3600) / 60)).padStart(2, '0');
+        const ss = String(totalSec % 60).padStart(2, '0');
+        resetEl.innerText = `(resets in ${hh}:${mm}:${ss})`;
+      }
 
       // 2. Total Profit Readout (if present)
       const profitEl = document.getElementById('dashProfitVal');

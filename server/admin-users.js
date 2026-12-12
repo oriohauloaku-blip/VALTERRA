@@ -186,11 +186,14 @@ async function approveDepositAction(db, body) {
   const rate = Number(dailyRate) || 0.10;
   const profit = Number(dailyProfit) || Number((amt * rate).toFixed(2));
 
-  const distributedAdd = isPlanDep ? profit : 0;
+  // Approval activates the plan; it does not pay a day of yield up front. The
+  // contract starts at 0.00 and accrues pro-rata toward `profit` over each 24h
+  // cycle, so nothing is credited to liquid/profit until the plan has earned it.
+  const distributedAdd = 0;
   const principalAdd = (isPlanDep || !isBalanceFunding) ? amt : 0;
-  const newLiquid = (Number(curr.liquid_usd) || 0) + distributedAdd + (isPlanDep ? 0 : amt);
-  const newPort = (Number(curr.balance) || 0) + principalAdd + distributedAdd;
-  const newProfit = isPlanDep ? Math.max(Number(curr.profit_val) || 0, profit) : (Number(curr.profit_val) || 0);
+  const newLiquid = (Number(curr.liquid_usd) || 0) + (isPlanDep ? 0 : amt);
+  const newPort = (Number(curr.balance) || 0) + principalAdd;
+  const newProfit = Number(curr.profit_val) || 0;
 
   const patch = {
     balance: newPort,
@@ -213,8 +216,8 @@ async function approveDepositAction(db, body) {
     startDate: txDate || new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', hour: '2-digit', minute: '2-digit' }),
     startTimestamp: Date.now(),
     status: 'Active',
-    accruedProfit: profit,
-    totalEarned: profit,
+    accruedProfit: 0,
+    totalEarned: 0,
     fundingMethod: isBalanceFunding ? 'balance' : 'crypto',
     coin: coin || 'BTC',
     txHash: txHash || ''

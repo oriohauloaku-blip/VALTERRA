@@ -52,9 +52,9 @@ test('approving a plan deposit credits principal + distributed profit and mirror
 
   assert.equal(res.status, 200);
   const u = user(world);
-  assert.equal(u.balance, 2100, 'portfolio gains principal + distributed profit');
-  assert.equal(u.liquid_usd, 300, 'liquid gains distributed profit only');
-  assert.equal(u.profit_val, 100);
+  assert.equal(u.balance, 2000, 'portfolio gains principal only — yield accrues over the day');
+  assert.equal(u.liquid_usd, 200, 'no profit is credited at approval time');
+  assert.equal(u.profit_val, 0, 'profit starts at 0.00 and counts up to the daily profit');
   assert.equal(u.total_deposit, 1000);
 
   const state = world.platformState;
@@ -81,8 +81,8 @@ test('a balance-funded plan does not re-add the escrowed principal to liquid', a
 
   assert.equal(res.status, 200);
   const u = user(world);
-  assert.equal(u.balance, 1575);
-  assert.equal(u.liquid_usd, 275, 'only the distributed profit lands in liquid');
+  assert.equal(u.balance, 1500, 'escrowed principal is not re-added; no up-front yield');
+  assert.equal(u.liquid_usd, 200, 'liquid is untouched at approval');
 });
 
 test('a non-plan crypto deposit adds cash and creates no contract', async () => {
