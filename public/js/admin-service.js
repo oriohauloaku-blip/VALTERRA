@@ -163,7 +163,9 @@
         // Pro-rata accrual: a plan earns continuously from its start, so a fresh
         // contract shows 0.00 and climbs toward its daily profit over 24h. Never
         // floor at a full day — that credited a day of yield the moment it started.
-        const elapsedDays = inv.startTimestamp ? Math.max(0, (Date.now() - inv.startTimestamp) / 86400000) : 0;
+        // A suspended account's contracts carry `pausedAt`: the clock stops there.
+    const endTs = Number(inv.pausedAt) || Date.now();
+    const elapsedDays = inv.startTimestamp ? Math.max(0, (endTs - inv.startTimestamp) / 86400000) : 0;
         const accrued = dProfit * elapsedDays;
         const earned = Math.max(Number(inv.totalEarned || 0), Number(inv.accruedProfit || 0), accrued);
         contractProfit += earned;

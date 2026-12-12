@@ -14,6 +14,8 @@ import {
   resetUnifiedPendingQueue,
   deleteUnifiedQueueItem
 } from './core.js';
+import { resolvePlan, isSamePlan } from '../lib/plans.js';
+import { reRateLiveContracts, pauseLiveContracts, resumeLiveContracts } from './contracts.js';
 import {
   getUserById,
   getUserByEmail,
@@ -90,9 +92,34 @@ async function patchProfile(db, body, callerIsCreate = false) {
     patch.status = is_verified ? 'active' : 'pending';
   }
 
+  const before = await getUserById(db, id).catch(() => null);
   const updatedUser = await updateUser(db, id, patch);
   if (!updatedUser) {
     return { status: 404, body: { success: false, error: 'User not found' } };
+  }
+
+  // A plan change made from the admin console is a migration too: the account
+  // and the contracts it earns on must name the same plan, or the dashboard
+  // keeps showing the old plan while the account is already on the new one.
+  const beforePlan = before ? (before.selected_plan || before.tier) : null;
+  const afterPlan = updatedUser.selected_plan || updatedUser.tier;
+  if (before && afterPlan && !isSamePlan(beforePlan, afterPlan)) {
+    const plan = resolvePlan(afterPlan);
+    if (plan) {
+      await reRateLiveContracts({ db, userId: id, email: updatedUser.email || email, plan });
+    }
+  }
+
+  // Suspension pauses the investment: no yield accrues while the account is
+  // restricted. Resuming shifts the contract clock forward by the paused time.
+  const beforeStatus = String((before && before.status) || '').toLowerCase();
+  const afterStatus = String(updatedUser.status || '').toLowerCase();
+  if (beforeStatus !== afterStatus) {
+    if (afterStatus === 'suspended') {
+      await pauseLiveContracts({ db, userId: id, email: updatedUser.email || email });
+    } else if (beforeStatus === 'suspended') {
+      await resumeLiveContracts({ db, userId: id, email: updatedUser.email || email });
+    }
   }
   if (is_verified !== undefined) {
     updatedUser.is_verified = Boolean(is_verified);

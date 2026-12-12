@@ -404,23 +404,39 @@ const portEl = document.getElementById('dashPortfolioVal');
     }
 
     if (activeInv && (activeInv.status === 'Active' || activeInv.status === 'Compounding')) {
-      // APPROVED & ACTIVE: Live yield accrual runs
+      // APPROVED & ACTIVE: Live yield accrual runs — unless the account is
+      // suspended, in which case the investment is paused and earns nothing.
+      const accountSuspended = (u.status === 'Suspended' || u.status === 'suspended');
       if (invNameEl) invNameEl.innerText = activeInv.planName || activeInv.tier || 'Active Investment Plan';
       if (invAmtEl) invAmtEl.innerText = '$' + (Number(activeInv.amount) || 0).toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2});
       const dailyEarn = activeInv.dailyProfit || (Number(activeInv.amount) * (activeInv.dailyRate || 0.1));
-      if (invProfitEl) invProfitEl.innerText = '+$' + Number(dailyEarn).toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2}) + ' / day';
-      if (liquidEl) liquidEl.innerText = '+$' + Number(dailyEarn).toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2}) + ' / day';
-      if (liquidSub) liquidSub.innerHTML = `Available to withdraw: <strong>$${(Number(u.liquidUSD) || Number(dailyEarn)).toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2})}</strong> • Paid daily`;
+      if (invProfitEl) invProfitEl.innerText = accountSuspended
+        ? 'Paused — no yield accrues'
+        : '+$' + Number(dailyEarn).toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2}) + ' / day';
+      if (liquidEl) liquidEl.innerText = accountSuspended
+        ? 'Paused'
+        : '+$' + Number(dailyEarn).toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2}) + ' / day';
+      if (liquidSub) liquidSub.innerHTML = accountSuspended
+        ? '<span style="color:#DC2626; font-weight:700;"><i class="fas fa-pause"></i> Investment paused by Compliance</span>'
+        : `Available to withdraw: <strong>$${(Number(u.liquidUSD) || Number(dailyEarn)).toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2})}</strong> • Paid daily`;
       if (invStatusEl) {
-        invStatusEl.className = 'inst-status-badge inst-status-completed';
-        invStatusEl.style.cssText = 'font-size:0.68rem; padding:0.18rem 0.55rem; margin-left:auto;';
-        invStatusEl.innerHTML = '<i class="fas fa-circle-check" style="font-size:0.55rem; color:#0C855B;"></i> Active &amp; Compounding';
+        if (accountSuspended) {
+          invStatusEl.className = 'inst-status-badge inst-status-pending';
+          invStatusEl.style.cssText = 'font-size:0.68rem; padding:0.18rem 0.55rem; margin-left:auto; background:#FEE2E2; color:#991B1B; border:1px solid #FCA5A5; font-weight:700;';
+          invStatusEl.innerHTML = '<i class="fas fa-pause" style="font-size:0.55rem; color:#DC2626;"></i> Paused — Account Suspended';
+        } else {
+          invStatusEl.className = 'inst-status-badge inst-status-completed';
+          invStatusEl.style.cssText = 'font-size:0.68rem; padding:0.18rem 0.55rem; margin-left:auto;';
+          invStatusEl.innerHTML = '<i class="fas fa-circle-check" style="font-size:0.55rem; color:#0C855B;"></i> Active &amp; Compounding';
+        }
       }
       if (accrualWrapEl) {
-        accrualWrapEl.innerHTML = `• Today's Yield: <strong style="color:#0C855B;" id="dashActiveAccruedProfit">+$${(Number(activeInv.todayProfit) || 0).toFixed(2)}</strong> <span id="dashActiveAccrualReset" style="color:#5B7A6C; font-weight:600;"></span>`;
+        accrualWrapEl.innerHTML = accountSuspended
+          ? '• Yield: <strong style="color:#DC2626;">Paused while suspended</strong>'
+          : `• Today's Yield: <strong style="color:#0C855B;" id="dashActiveAccruedProfit">+$${(Number(activeInv.todayProfit) || 0).toFixed(2)}</strong> <span id="dashActiveAccrualReset" style="color:#5B7A6C; font-weight:600;"></span>`;
         accrualWrapEl.style.display = 'inline';
       }
-      if (growthEl) growthEl.innerText = `+${((activeInv.dailyRate || 0.1) * 100).toFixed(0)}.00%`;
+      if (growthEl) growthEl.innerText = accountSuspended ? '+0.00%' : `+${((activeInv.dailyRate || 0.1) * 100).toFixed(0)}.00%`;
 
       // Start live compounding return counter
       if (window.startLiveInvestmentAccrual) {
@@ -2734,7 +2750,14 @@ const portEl = document.getElementById('dashPortfolioVal');
       const now = Date.now();
       const DAY_MS = 86400000;
       const startTs = Number(activeInv.startTimestamp) || now;
-      const elapsedMs = Math.max(0, now - startTs);
+      // A suspended account's investment is paused: the accrual clock stops at
+      // `pausedAt` (set by the server when the account was suspended) and does
+      // not advance until the account is reinstated.
+      const suspended = String(u.status || '').toLowerCase() === 'suspended';
+      let pausedAt = Number(activeInv.pausedAt) || 0;
+      if (suspended && !pausedAt) { pausedAt = now; activeInv.pausedAt = pausedAt; }
+      const endTs = pausedAt || now;
+      const elapsedMs = Math.max(0, endTs - startTs);
 
       // Daily distribution cycle: every 24h window starts at 0.00 and counts up
       // to the plan's daily profit. Completed days are banked into the
@@ -2803,7 +2826,7 @@ const portEl = document.getElementById('dashPortfolioVal');
       // 5. Periodically sync back every 24 ticks (~60s); the 30s refresh loop pulls, so no forced pull here.
       if (!window._yieldTickCount) window._yieldTickCount = 0;
       window._yieldTickCount++;
-      if (window._yieldTickCount % 24 === 0 && window.valterraAdmin && window.valterraAdmin.updateUser && u.id) {
+      if (!suspended && window._yieldTickCount % 24 === 0 && window.valterraAdmin && window.valterraAdmin.updateUser && u.id) {
         // Local-only write-back; the 30s refresh loop already pulls.
         // (removed forced pull: it doubled server traffic every 25s)
         const writeBack = () => {
@@ -3104,6 +3127,13 @@ const portEl = document.getElementById('dashPortfolioVal');
         }
       }
 
+      // A refresh that started before this migration can land after it and
+      // repaint the old plan. Pull the server copy again (queued behind any
+      // in-flight read) so the dashboard settles on the plan we just saved.
+      if (window.refreshInvestorFromServer) {
+        await window.refreshInvestorFromServer({ force: true }).catch(() => false);
+      }
+
       if (window.syncActiveInvestorState) window.syncActiveInvestorState();
       if (window.renderActiveInvestmentsTable) window.renderActiveInvestmentsTable(u.activeInvestments);
       const tierEl = document.getElementById('settingDisplayTier');
@@ -3133,7 +3163,7 @@ const portEl = document.getElementById('dashPortfolioVal');
       return false;
     }
     if (u.status === 'Suspended' || u.status === 'suspended') {
-      window.showToast('Account Suspended: All investment activities have been restricted by Compliance. Contact compliance@valterracapitals.com', 'error');
+      window.showToast('Account Suspended: All investment activities have been restricted by Compliance. Contact info@valterracapitals.com', 'error');
       return false;
     }
 

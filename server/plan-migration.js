@@ -6,28 +6,13 @@
 // history and are never rewritten.
 
 import { getUserById, updateUser } from './store.js';
-import { mutatePlatformState, applyOperation, HttpError } from './core.js';
-import { readKeyed } from './state.js';
+import { HttpError } from './core.js';
 import { resolvePlan, isSamePlan } from '../lib/plans.js';
+import { reRateContract, reRateLiveContracts } from './contracts.js';
 
-// Statuses whose rate still applies to future yield.
-const LIVE_STATUSES = new Set(['active', 'compounding', 'pending approval', 'pending', 'pending verification']);
-
-const isLive = (inv) => LIVE_STATUSES.has(String((inv && inv.status) || '').trim().toLowerCase());
-
-/**
- * Re-rate one contract onto `plan`, keeping everything already earned.
- * Returns a new object; the input is not mutated.
- */
-export function reRateContract(inv, plan) {
-  if (!inv || !plan) return inv;
-  const amount = Number(inv.amount) || 0;
-  return Object.assign({}, inv, {
-    planName: plan.name,
-    dailyRate: plan.rate,
-    dailyProfit: Number((amount * plan.rate).toFixed(2))
-  });
-}
+// Kept as a named export: the contract re-rate is shared with the admin
+// console's plan change (server/admin-users.js) and the tests import it here.
+export { reRateContract };
 
 /**
  * Migrate `caller` onto `planName`.
@@ -54,7 +39,7 @@ export async function migrateUserPlan({ db, caller, planName }) {
   }
 
   // 1. Move the account onto the new plan. This is the record the dashboard,
-  //    the settings badge and the next sign-in all read.
+  // the settings badge and the next sign-in all read.
   const updated = await updateUser(db, caller.id, {
     selected_plan: plan.name,
     tier: plan.name
@@ -62,24 +47,14 @@ export async function migrateUserPlan({ db, caller, planName }) {
   if (!updated) throw new HttpError(401, 'Authentication required');
 
   // 2. Re-rate the contracts that are still earning, so the plan change is
-  //    real and not just a label.
-  let investments = null;
-  try {
-    const { state } = await mutatePlatformState(db, (current) => {
-      const currentList = readKeyed(current.userInvestments, caller.id, caller.email);
-      if (!Array.isArray(currentList) || currentList.length === 0) return null;
-      const next = currentList.map((inv) => (isLive(inv) ? reRateContract(inv, plan) : inv));
-      applyOperation(current, { op: 'setInvestments', investments: next }, caller);
-      return next;
-    });
-    const after = readKeyed(state.userInvestments, caller.id, caller.email);
-    investments = Array.isArray(after) ? after : null;
-  } catch (err) {
-    // The plan itself is already saved; a contract re-rate failure must not
-    // roll that back or the user would be told the migration failed when the
-    // account did move. Surface it in the logs instead.
-    console.error('[plan-migration] contract re-rate failed:', err.message);
-  }
+  // real and not just a label. A failure here must not roll the plan back or
+  // the user would be told the migration failed when the account did move.
+  const investments = await reRateLiveContracts({
+    db,
+    userId: caller.id,
+    email: updated.email || caller.email,
+    plan
+  });
 
   return { changed: true, plan, previousPlan, investments };
 }
