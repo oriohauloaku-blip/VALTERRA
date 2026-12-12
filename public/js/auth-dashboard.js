@@ -2940,6 +2940,190 @@ const portEl = document.getElementById('dashPortfolioVal');
   };
 
 
+  // 8b. Plan migration — move an existing investor onto a different plan.
+  // The account's plan is a single value, so choosing another plan changes it
+  // rather than stacking a second plan on top. The server owns the catalog and
+  // the rate; this only asks, then reflects the result.
+  const PLAN_RATES = { bronze: 0.10, silver: 0.15, gold: 0.18, diamond: 0.20 };
+
+  function planKeyOf(name) {
+    const lower = String(name || '').toLowerCase();
+    if (lower.includes('silver')) return 'silver';
+    if (lower.includes('gold') && (lower.includes('plan') || lower.includes('18%'))) return 'gold';
+    if (lower.includes('diamond')) return 'diamond';
+    if (lower.includes('bronze')) return 'bronze';
+    return '';
+  }
+
+  function planLabelOf(name) {
+    const key = planKeyOf(name);
+    if (!key) return String(name || '');
+    const pct = Math.round(PLAN_RATES[key] * 100);
+    return `${key.charAt(0).toUpperCase()}${key.slice(1)} Plan (${pct}% Daily)`;
+  }
+
+  window.currentInvestorPlan = function() {
+    const u = investorState.user || {};
+    const invs = Array.isArray(u.activeInvestments) ? u.activeInvestments : [];
+    const live = invs.find(i => i && (i.status === 'Active' || i.status === 'Compounding' || i.status === 'Pending Approval'));
+    return (live && live.planName) || u.tier || '';
+  };
+
+  // True when the investor is signed in and already on a different plan.
+  window.needsPlanMigration = function(planName) {
+    const u = investorState.user;
+    if (!u || !u.isLoggedIn) return false;
+    const current = window.currentInvestorPlan();
+    if (!current) return false;
+    const a = planKeyOf(current);
+    const b = planKeyOf(planName);
+    if (a && b) return a !== b;
+    return String(current).toLowerCase() !== String(planName || '').toLowerCase();
+  };
+
+  let planMigrationInFlight = false;
+
+  window.confirmPlanMigration = function(planName) {
+    const current = window.currentInvestorPlan();
+    const fromKey = planKeyOf(current);
+    const toKey = planKeyOf(planName);
+    const fromPct = fromKey ? Math.round(PLAN_RATES[fromKey] * 100) : null;
+    const toPct = toKey ? Math.round(PLAN_RATES[toKey] * 100) : null;
+    const upgrade = fromPct !== null && toPct !== null && toPct > fromPct;
+    const toLabel = toKey ? toKey.charAt(0).toUpperCase() + toKey.slice(1) : 'new plan';
+
+    const existing = document.getElementById('planMigrateModal');
+    if (existing) existing.remove();
+
+    const overlay = document.createElement('div');
+    overlay.id = 'planMigrateModal';
+    overlay.style.cssText = 'position:fixed; inset:0; background:rgba(6,32,24,0.55); display:flex; align-items:center; justify-content:center; z-index:9999; padding:1rem;';
+    overlay.innerHTML = `
+      <div style="background:#FFFFFF; border-radius:16px; max-width:440px; width:100%; padding:1.6rem; box-shadow:0 24px 60px rgba(6,32,24,0.28);">
+        <div style="display:flex; align-items:center; gap:0.6rem; margin-bottom:0.9rem;">
+          <div style="width:38px; height:38px; border-radius:10px; background:#0C4533; color:#C5ED45; display:flex; align-items:center; justify-content:center; font-size:1rem; flex-shrink:0;">
+            <i class="fas fa-rotate"></i>
+          </div>
+          <div>
+            <div style="font-size:1.05rem; font-weight:800; color:#0C4533;">${upgrade ? 'Upgrade your plan' : 'Change your plan'}</div>
+            <div style="font-size:0.78rem; color:#5B7A6C;">Your account moves to the new plan</div>
+          </div>
+        </div>
+
+        <div style="background:#F6FAF8; border:1px solid #DFECE5; border-radius:10px; padding:0.85rem 1rem; margin-bottom:1rem;">
+          <div style="display:flex; justify-content:space-between; align-items:center; font-size:0.85rem; margin-bottom:0.45rem;">
+            <span style="color:#5B7A6C; font-weight:600;">Current plan</span>
+            <strong style="color:#0C4533;">${planLabelOf(current) || 'No plan'}</strong>
+          </div>
+          <div style="display:flex; justify-content:space-between; align-items:center; font-size:0.85rem;">
+            <span style="color:#5B7A6C; font-weight:600;">New plan</span>
+            <strong style="color:#0C855B;">${planLabelOf(planName)}</strong>
+          </div>
+        </div>
+
+        <p style="font-size:0.82rem; color:#5B7A6C; line-height:1.55; margin:0 0 1.2rem;">
+          Your running contract will earn at the new plan's daily rate from now on.
+          Profit already credited stays with you. No new deposit is required.
+        </p>
+
+        <div style="display:flex; gap:0.6rem;">
+          <button type="button" id="planMigrateCancel"
+            style="flex:1; padding:0.7rem; border-radius:9px; border:1px solid #DFECE5; background:#FFFFFF; color:#0C4533; font-weight:700; font-size:0.85rem; cursor:pointer;">
+            Keep current plan
+          </button>
+          <button type="button" id="planMigrateConfirm"
+            style="flex:1; padding:0.7rem; border-radius:9px; border:none; background:#0C4533; color:#C5ED45; font-weight:800; font-size:0.85rem; cursor:pointer;">
+            Migrate to ${toLabel}
+          </button>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(overlay);
+
+    const close = () => overlay.remove();
+    overlay.addEventListener('click', (e) => { if (e.target === overlay) close(); });
+    document.getElementById('planMigrateCancel').onclick = close;
+    document.getElementById('planMigrateConfirm').onclick = () => {
+      close();
+      window.migrateToPlan(planName);
+    };
+  };
+
+  window.migrateToPlan = async function(planName) {
+    if (planMigrationInFlight) return false;
+    const u = investorState.user;
+    if (!u || !u.isLoggedIn) {
+      window.showToast('Please sign in to change your plan.', 'error');
+      window.navigateTo('signin');
+      return false;
+    }
+    const migrateFn = window.authMigratePlan;
+    if (!migrateFn) {
+      window.showToast('Plan changes are unavailable right now. Please try again in a moment.', 'error');
+      return false;
+    }
+
+    planMigrationInFlight = true;
+    window.showToast('Updating your plan...', 'info');
+    try {
+      const res = await migrateFn(planName);
+      if (!res || !res.success) {
+        window.showToast(`Could not change your plan: ${(res && res.error) || 'unknown error'}.`, 'error');
+        return false;
+      }
+
+      const newPlan = res.plan || planLabelOf(planName);
+
+      // Reflect the change locally so the dashboard, the settings badge and the
+      // contract ledger all show the new plan without a reload.
+      u.tier = newPlan;
+      if (Array.isArray(res.investments) && res.investments.length > 0) {
+        u.activeInvestments = res.investments;
+      } else if (Array.isArray(u.activeInvestments)) {
+        const rate = PLAN_RATES[planKeyOf(newPlan)] || 0.10;
+        u.activeInvestments = u.activeInvestments.map(inv => {
+          if (!inv) return inv;
+          const st = String(inv.status || '').toLowerCase();
+          if (!(st === 'active' || st === 'compounding' || st === 'pending approval')) return inv;
+          const amt = Number(inv.amount) || 0;
+          return Object.assign({}, inv, {
+            planName: newPlan,
+            dailyRate: rate,
+            dailyProfit: Number((amt * rate).toFixed(2))
+          });
+        });
+      }
+
+      if (window.valterraAdmin && window.valterraAdmin.updateUser && u.id) {
+        window.valterraAdmin.updateUser(u.id, {
+          tier: newPlan,
+          activeInvestments: u.activeInvestments
+        });
+        if (window.valterraAdmin.setStoredUserInvestments) {
+          window.valterraAdmin.setStoredUserInvestments(u.id, u.email, u.activeInvestments);
+        }
+      }
+
+      if (window.syncActiveInvestorState) window.syncActiveInvestorState();
+      if (window.renderActiveInvestmentsTable) window.renderActiveInvestmentsTable(u.activeInvestments);
+      const tierEl = document.getElementById('settingDisplayTier');
+      if (tierEl) tierEl.innerText = newPlan;
+
+      window.showToast(
+        res.changed === false
+          ? `You are already on the ${newPlan}.`
+          : `Plan changed to ${newPlan}. Your contract now earns at the new rate.`,
+        'success'
+      );
+      return true;
+    } catch (err) {
+      window.showToast(`Could not change your plan: ${(err && err.message) || 'network error'}.`, 'error');
+      return false;
+    } finally {
+      planMigrationInFlight = false;
+    }
+  };
+
   // 9. Execute Investment Plan Activation (Balance, Crypto)
   window.activateInvestmentPlan = function(planName, amount, fundingMethod, extra) {
     const u = investorState.user;

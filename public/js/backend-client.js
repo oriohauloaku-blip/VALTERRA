@@ -162,7 +162,29 @@ window.authResendVerification = async function (email) {
     }
   };
 
-  window.authGetCurrentUser = async function () {
+  // Move the signed-in investor onto a different plan. The server owns the
+// catalog and the rate, so the plan name is all that is sent.
+window.authMigratePlan = async function (planName) {
+  if (!planName) return { success: false, error: 'No plan selected.' };
+  try {
+    const res = await request('/api/plan/migrate', { method: 'POST', body: { plan: planName } });
+    const data = await readJson(res);
+    if (!res.ok || !data.success) {
+      return { success: false, error: data.error || 'We could not change your plan right now.' };
+    }
+    return {
+      success: true,
+      changed: data.changed === true,
+      plan: data.plan,
+      previousPlan: data.previousPlan,
+      investments: data.investments
+    };
+  } catch (err) {
+    return { success: false, error: err.message || 'We could not change your plan right now.' };
+  }
+};
+
+window.authGetCurrentUser = async function () {
     try {
       const res = await request('/api/auth/me', { method: 'GET', cache: 'no-store' });
       if (!res.ok) return null;

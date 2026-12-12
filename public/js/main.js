@@ -2771,6 +2771,13 @@ window.loginToInvest = (targetView = 'signin', extra) => {
 // PLAN SELECTION & DIRECT INVESTMENT MODAL ROUTER
 // =========================================================================
 window.selectInvestmentPlan = (planName) => {
+  // A signed-in investor already on a plan is migrating, not buying a second
+  // plan: the account holds one plan, so choosing another changes it.
+  if (window.needsPlanMigration && window.needsPlanMigration(planName) && window.confirmPlanMigration) {
+    window.confirmPlanMigration(planName);
+    return;
+  }
+
   // Derive initial amount based on plan
   let initialAmount = 1000;
   const lower = (planName || '').toLowerCase();
