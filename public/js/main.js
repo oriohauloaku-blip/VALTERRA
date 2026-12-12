@@ -2255,12 +2255,19 @@ window.copyModalCryptoAddress = () => {
 
 // Execution from Balance
 window.executeBalanceInvestment = () => {
-  const plan = window.activeInvestModalState;
+  const plan = window.activeInvestModalState || {};
   const input = document.getElementById('modalInvestAmountInput');
-  const amt = parseFloat(input?.value) || 0;
+  const amt = parseFloat(String(input?.value || '').replace(/,/g, '')) || 0;
+  const planName = plan.name || plan.planName || 'Bronze Plan (10% Daily)';
+  const planMin = Number(plan.min) || 500;
 
-  if (amt < plan.min) {
-    window.showToast(`Minimum deposit for ${plan.name} is $${plan.min.toLocaleString()}.`, 'error');
+  if (!Number.isFinite(amt) || amt <= 0) {
+    if (window.showToast) window.showToast('Please enter a valid investment amount.', 'error');
+    if (input) input.focus();
+    return;
+  }
+  if (amt < planMin) {
+    if (window.showToast) window.showToast(`Minimum deposit for ${planName} is $${planMin.toLocaleString()}.`, 'error');
     return;
   }
 
@@ -2277,7 +2284,9 @@ window.executeBalanceInvestment = () => {
   }
 
   if (window.activateInvestmentPlan) {
-    window.activateInvestmentPlan(plan.name, amt, 'balance');
+    window.activateInvestmentPlan(planName, amt, 'balance');
+  } else if (window.showToast) {
+    window.showToast('Investment engine is still loading. Please wait a moment and try again.', 'error');
   }
 };
 
@@ -2286,7 +2295,30 @@ let cryptoSubmitInFlight = false;
 window.__resetCryptoSubmitLock = () => {
   cryptoSubmitInFlight = false;
 };
+// Never let a pre-flight error kill the click silently: wrap the whole handler
+// so any unexpected throw still surfaces feedback and re-enables the button.
 window.executeCryptoInvestment = async () => {
+try {
+await runExecuteCryptoInvestment();
+} catch (err) {
+console.error('Deposit submission error:', err);
+cryptoSubmitInFlight = false;
+const btn = document.getElementById('modalSubmitCryptoBtn');
+if (btn) {
+btn.disabled = false;
+btn.innerHTML = '<i class="fas fa-paper-plane"></i> Submit Deposit &amp; Start My Plan';
+}
+if (window.showToast) {
+window.showToast('Unable to submit deposit right now. Please check your connection and try again.', 'error');
+}
+const fb = document.getElementById('modalCryptoFeedback');
+if (fb) {
+fb.innerHTML = '<i class="fas fa-circle-exclamation" style="margin-top:0.15rem; flex-shrink:0;"></i><span>Unable to submit deposit right now. Please check your connection and try again.</span>';
+fb.style.display = 'flex';
+}
+}
+};
+const runExecuteCryptoInvestment = async () => {
   if (cryptoSubmitInFlight) return;
   const plan = window.activeInvestModalState || {};
   const planTitle = plan.name || plan.planName || 'Bronze Plan (10% Daily)';
@@ -2811,6 +2843,31 @@ window.removeSignupPlan = () => {
 
   window.showToast('Selected plan removed. You are now creating a standard general account.', 'info');
 };
+
+// Backup wiring: if the async bootstrap has not finished (or an inline
+// onclick is blocked), these buttons previously did nothing at all. Attach
+// real listeners as a safety net — they are idempotent because the handlers
+// guard against double-submit and the balance button rebinds its onclick.
+if (typeof document !== 'undefined') {
+document.addEventListener('click', (event) => {
+const target = event.target && event.target.closest ? event.target.closest('#modalSubmitCryptoBtn, #modalConfirmBalanceBtn') : null;
+if (!target || target.disabled) return;
+try {
+if (target.id === 'modalSubmitCryptoBtn') {
+window.executeCryptoInvestment();
+} else if (window.executeBalanceInvestment) {
+window.executeBalanceInvestment();
+} else if (window.showToast) {
+window.showToast('Investment engine is still loading. Please wait a moment and try again.', 'error');
+}
+} catch (err) {
+console.error('Deposit button error:', err);
+if (window.showToast) {
+window.showToast('Unable to submit deposit right now. Please check your connection and try again.', 'error');
+}
+}
+});
+}
 
 const ArvexisApp = ValterraApp;
 
